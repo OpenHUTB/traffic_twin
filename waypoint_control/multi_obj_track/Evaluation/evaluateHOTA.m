@@ -107,9 +107,7 @@ function hotaTable = evaluateHOTA(tracks, truths, varargin)
                 continue;
             elseif numK == 0
                 FN = FN + numT;
-                continue;fprintf('===== 路口 %d 车辆 CLEAR 指标 =====\n', juncNum);
-    disp(vehiclemetricTable);
-    fprintf('===== 路口 %d 车辆 HOTA 指标 =====\n', juncNum);
+                continue;
             end
 
             % 相似度矩阵（真值 x 轨迹）
@@ -119,9 +117,7 @@ function hotaTable = evaluateHOTA(tracks, truths, varargin)
 
             % 每帧匹配：最大化相似度（匈牙利算法）
             matching = matchpairs(Scut, 0, 'max');
-            numMatch = size(matching, 1);fprintf('===== 路口 %d 车辆 CLEAR 指标 =====\n', juncNum);
-    disp(vehiclemetricTable);
-    fprintf('===== 路口 %d 车辆 HOTA 指标 =====\n', juncNum);
+            numMatch = size(matching, 1);
 
             TP = TP + numMatch;
             FN = FN + numT - numMatch;

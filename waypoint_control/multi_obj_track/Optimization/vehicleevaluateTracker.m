@@ -205,7 +205,7 @@ function trackingError = vehicleevaluateTracker(params, junc, initTime, runFrame
     truthsData = load(truthsPath); 
     % 路口真实车辆轨迹
     truthsStructured_data = struct('Time', [], 'TruthID', [], 'Position', []);  
-    for i = 1:numel(truthsData .truths)
+    for i = 1:numel(truthsData.truths)
         truthsStructured_data(i).Time = double(truthsData.truths{i}.Time);      
         truthsStructured_data(i).TruthID = double(truthsData.truths{i}.TruthID); 
         pos = double(truthsData.truths{i}.Position);

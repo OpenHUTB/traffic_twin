@@ -906,7 +906,7 @@ def create_pedestrian_generator(world, seed=42):
         yield bp
 
 
-def get_or_create_pedestrian_script(world, num_pedestrians=100, filepath="Town01_pedestrians_generates_trajectory.json", seed=2024):
+def get_or_create_pedestrian_script(world, num_pedestrians=100, filepath="Town10_pedestrians_generates_trajectory.json", seed=2024):
     if os.path.exists(filepath):
         print(f" 已找到轨迹 ")
         with open(filepath, 'r') as f:
@@ -974,7 +974,7 @@ def get_or_create_pedestrian_script(world, num_pedestrians=100, filepath="Town01
     return final_script
 
 # 生成随机运动行人
-def spawn_autonomous_pedestrians(world, num_pedestrians=120, random_seed=20):
+def spawn_autonomous_pedestrians(world, num_pedestrians=100, random_seed=20):
     random.seed(random_seed)
     np.random.seed(random_seed)
     pedestrian_list = []
@@ -1408,7 +1408,7 @@ def main():
     argparser.add_argument(
         '-n', '--number-of-vehicles',
         metavar='N0',
-        default=75,
+        default=30,
         type=int,
         help='Number of vehicles (default: 30)')
     argparser.add_argument(
@@ -1419,14 +1419,14 @@ def main():
     argparser.add_argument(
         '-t', '--town',
         metavar='TOWN',
-        default='Town01',
+        default='Town10HD_Opt',
         choices=town_configurations.keys(),  # 限制用户只能输入已定义的城镇名
         help='Name of the town to use (e.g., Town01, Town10HD_Opt)'
     )
     argparser.add_argument(
         '-i', '--intersection',
         metavar='INTERSECTION',
-        default='road_intersection_5',  # 默认路口
+        default='road_intersection_1',  # 默认路口
         help='Name of the intersection within the town (default: road_intersection_1)'
     )
     args = argparser.parse_args()
@@ -1488,7 +1488,7 @@ def main():
         # 先生成自动驾驶车辆
         vehicles = spawn_autonomous_vehicles(world, tm, num_vehicles=args.number_of_vehicles, random_seed=random_seed)
         # 生成随机运动行人
-        pedestrians = spawn_autonomous_pedestrians(world, num_pedestrians=120, random_seed=20)
+        pedestrians = spawn_autonomous_pedestrians(world, num_pedestrians=100, random_seed=20)
         # 启动行人碰撞
         for pedestrian in pedestrians:
             if "walker.pedestrian." in pedestrian.type_id:
@@ -1501,6 +1501,8 @@ def main():
         # 获取雷达到世界的变换矩阵（4x4矩阵）
         lidar_to_world = np.array(lidar_transform.get_matrix())
         lidar_to_world_inv = np.linalg.inv(lidar_to_world)
+        print(lidar_to_world)
+        print(lidar_to_world_inv)
 
         # 对于两个路口的测试，第二个路口需要等待车辆到达后开始记录数据
         # if args.wait:
@@ -1531,11 +1533,13 @@ def main():
         all_pedestrian_labels = []
         vehicles_traj = {}
         pedestrians_traj = {}
+        all_system_uptime = []
         folder_index = 0
         # 设置变量
         num = 0
         for _ in range(DATA_MUN):
             world.tick()
+            system_uptime_start = time.time() - extra_time
             num += 1
             actor_list_vehicle = world.get_actors().filter('vehicle.*')
             for actor in actor_list_vehicle:
@@ -1564,10 +1568,6 @@ def main():
                     pedestrians_traj[pedestrian_id].append([x, y, z])
             # 同步保存多传感器数据
             file_num = f"{folder_index:06d}"
-            # # 运行自动化目标检测脚本
-            # duration = run_shell_script()
-            # global extra_time
-            # extra_time += duration
             for _ in range(1 + len(camera_dict)):
                 data, sensor_name = sensor_queue.get(True, 1.0)
                 if "lidar" in sensor_name:  # lidar数据
@@ -1576,6 +1576,10 @@ def main():
                     save_camera_data(data, sensor_name, junc, town_folder, model, sensors, num, pca_model, quantize_scale, resnet_model, img_preprocess, compute_device)
             # time.sleep(0.05)
             folder_index += 1
+            system_uptime_end = time.time() - extra_time
+            system_uptime = system_uptime_end - system_uptime_start
+            print(system_uptime)
+            # all_system_uptime.append(system_uptime)
 
 
         # 保存车辆数据

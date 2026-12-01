@@ -192,10 +192,91 @@ function params = getpersonTrackerConfig(mapName, juncName)
                     params.ConfirmationThreshold = 0.636685081826180;
                     params.DeletionThreshold     = 0.222287805568204;
                     params.DeathRate             = 0.609535487414596;
-            
+
                 otherwise
                     error('未知的路口名称: %s. 请使用 junc1 到 junc5', juncName);
             end
-        
+
+        case 'baidutest2test'
+            % 参数来自 Optimization/optimization.m 的贝叶斯优化结果
+            % personOptResults_baidutest2test_Junc*_2026112*.mat
+            switch juncName
+                case 'test_data_junc1'
+                    params.AssignmentThreshold   = [5.56241269831111 18.60692552205];
+                    params.MaxNumTracks          = 500;
+                    params.DetectionProbability  = 0.901557107211397;
+                    params.MaxNumEvents          = 50;
+                    params.ClutterDensity        = 0.000958038369979452;
+                    params.NewTargetDensity      = 0.000585421889486875;
+                    params.ConfirmationThreshold = 0.90178301885129;
+                    params.DeletionThreshold     = 0.240141067620647;
+                    params.DeathRate             = 0.33094753337586;
+
+                case 'test_data_junc2'
+                    params.AssignmentThreshold   = [5.08446093126088 19.2514019712842];
+                    params.MaxNumTracks          = 500;
+                    params.DetectionProbability  = 0.85560531896276;
+                    params.MaxNumEvents          = 50;
+                    params.ClutterDensity        = 4.33400939966809e-05;
+                    params.NewTargetDensity      = 0.000520942709115099;
+                    params.ConfirmationThreshold = 0.941253002843146;
+                    params.DeletionThreshold     = 0.591825540852947;
+                    params.DeathRate             = 0.688055859966406;
+
+                case 'test_data_junc3'
+                    params.AssignmentThreshold   = [6.6832621880114 11.0619189584178];
+                    params.MaxNumTracks          = 500;
+                    params.DetectionProbability  = 0.809099866950052;
+                    params.MaxNumEvents          = 50;
+                    params.ClutterDensity        = 0.000868074008652088;
+                    params.NewTargetDensity      = 0.00398406690946761;
+                    params.ConfirmationThreshold = 0.93120314254783;
+                    params.DeletionThreshold     = 0.556316870547372;
+                    params.DeathRate             = 0.590965645016622;
+
+                case 'test_data_junc4'
+                    params.AssignmentThreshold   = [6.93194617032232 18.6903519067788];
+                    params.MaxNumTracks          = 500;
+                    params.DetectionProbability  = 0.525026108187804;
+                    params.MaxNumEvents          = 50;
+                    params.ClutterDensity        = 6.08411842353614e-05;
+                    params.NewTargetDensity      = 8.37899186265315e-05;
+                    params.ConfirmationThreshold = 0.949135664045663;
+                    params.DeletionThreshold     = 0.255889370214297;
+                    params.DeathRate             = 0.453286272880329;
+
+                case 'test_data_junc5'
+                    params.AssignmentThreshold   = [9.9766111639773 16.8402697292669];
+                    params.MaxNumTracks          = 500;
+                    params.DetectionProbability  = 0.810734558159056;
+                    params.MaxNumEvents          = 50;
+                    params.ClutterDensity        = 2.28306960214053e-06;
+                    params.NewTargetDensity      = 1.03809479247849e-05;
+                    params.ConfirmationThreshold = 0.791680458670558;
+                    params.DeletionThreshold     = 0.504664144067912;
+                    params.DeathRate             = 0.319427095546461;
+
+                otherwise
+                    error('未知的路口名称: %s. 请使用 junc1 到 junc5', juncName);
+            end
+
+        case 'Town05'
+            switch juncName
+                case 'test_data_junc1'
+                    % Town05 以草地行人为主要跟踪目标，
+                    % 这里沿用 Town10HD_Opt 1 号路口的行人参数作为默认值
+                    params.AssignmentThreshold   = [3.95474239120096 15.9538018552425];
+                    params.MaxNumTracks          = 500;
+                    params.DetectionProbability  = 0.585278673310508;
+                    params.MaxNumEvents          = 50;
+                    params.ClutterDensity        = 0.000983360286192015;
+                    params.NewTargetDensity      = 0.00112332609659550;
+                    params.ConfirmationThreshold = 0.847521738320261;
+                    params.DeletionThreshold     = 0.203288530880363;
+                    params.DeathRate             = 0.616998616792471;
+
+                otherwise
+                    error('未知的路口名称: %s. 请使用 junc1', juncName);
+            end
     end
 end

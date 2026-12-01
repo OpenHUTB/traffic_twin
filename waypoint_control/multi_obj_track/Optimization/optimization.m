@@ -3,8 +3,8 @@
 config;
 
 % 设置需要优化的地图名和路口范围
-townName = 'Town10';                 % 例如 Town01 或 Town10
-juncList = 1:5;                      % 要优化的路口编号列表 (1到5号路口)
+townName = 'baidutest2test';                 % 例如 Town01 或 Town10 或 HutbCarlaCity 或 baidutest2test
+juncList = 1:5 ;                      % 要优化的路口编号列表 (1到5号路口)
 runFrameNum = 500;                   % 设置多目标跟踪帧数
 
 % 首先检查地图名是否存在
@@ -36,7 +36,7 @@ for i = 1:length(juncList)
         
         %% 定义优化变量
         vehiclevars = [
-            optimizableVariable('DetectionProbability', [0.5, 0.9]), ...
+            optimizableVariable('DetectionProbability', [0.6, 0.9]), ...
             optimizableVariable('ClutterDensity', [1e-8, 1e-6], 'Transform', 'log'), ...
             optimizableVariable('NewTargetDensity', [1e-7, 1e-5], 'Transform', 'log'), ...
             optimizableVariable('ConfirmationThreshold', [0.8, 0.99]), ...
@@ -45,19 +45,19 @@ for i = 1:length(juncList)
             optimizableVariable('AssignThresh1', [2, 15]), ...  % 粗门控阈值
             optimizableVariable('AssignThresh2', [15, 60])      % 精细门控阈值
         ];
-        
+
         % 定义目标函数
         vehicleobjectiveFcn = @(params)vehicleevaluateTracker(params, junc, double(initTime), runFrameNum);
-        
+
         % 调用 bayesopt 进行优化
         vehicleresults = bayesopt(vehicleobjectiveFcn, vehiclevars, 'MaxObjectiveEvaluations', 100, ...
             'Verbose', 1, 'UseParallel', false);
-        
+
         % 显示最优参数
         vehiclebestParams = vehicleresults.XAtMinObjective;
         fprintf('%d 号路口最优参数：\n', juncNum);
         disp(vehiclebestParams);
-        
+
         % 保存最优参数
         saveFileName = sprintf('vehicleOptResults_%s_Junc%d_%s.mat', townName, juncNum, datestr(now, 'yyyymmdd_HHMMSS'));
         save(saveFileName, 'vehicleresults', 'vehiclebestParams', 'townName', 'juncNum');
@@ -76,16 +76,16 @@ for i = 1:length(juncList)
 
         % 定义目标函数
         personobjectiveFcn = @(params)personevaluateTracker(params, junc, double(initTime), runFrameNum);
-        
+
         % 调用 bayesopt 进行优化
         personresults = bayesopt(personobjectiveFcn, personvars, 'MaxObjectiveEvaluations', 100, ...
             'Verbose', 1, 'UseParallel', false);
-        
+
         % 显示最优参数
         personbestParams = personresults.XAtMinObjective;
         fprintf('%d 号路口最优参数：\n', juncNum);
         disp(personbestParams);
-        
+
         % 保存最优参数
         saveFileName = sprintf('personOptResults_%s_Junc%d_%s.mat', townName, juncNum, datestr(now, 'yyyymmdd_HHMMSS'));
         save(saveFileName, 'personresults', 'personbestParams', 'townName', 'juncNum');

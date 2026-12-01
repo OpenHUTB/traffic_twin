@@ -33,7 +33,6 @@ import multiprocessing
 import traceback
 import queue
 import shutil
-from collections import deque
 
 from PIL import Image
 from fontTools.merge.util import current_time
@@ -41,11 +40,34 @@ from ultralytics import YOLO
 from queue import Queue
 from queue import Empty
 from scipy.spatial.transform import Rotation as R
-from config import IntersectionConfig, town_configurations
+from config import IntersectionConfig, town_configurations, get_junction_config
 DATA_MUN = 500
 DROP_BUFFER_TIME = 50   # 车辆落地前的缓冲时间，防止车辆还没落地就开始保存图片
+PEDESTRIAN_STEER_INTERVAL = 10  # 每 10 帧沿人行道纠偏一次，20 Hz 下约 2 Hz
 FUSION_DETECTION_ACTUAL_DIS = 51.2  # 多目标跟踪的实际检测距离
+
+# 车辆固定路线：生成点在路口入口前多远（沿驶入车道），同一入口错开生成多辆。
+VEHICLE_SPAWN_OFFSETS = (8.0, 20.0, 30.0)
+# 两个行人生成点小于该距离视为同一点，避免同时生成时碰撞失败。
+PEDESTRIAN_SPAWN_MIN_DIST = 2.0
 WAITE_NEXT_INTERSECTION_TIME = 300  # 等待一定时间后第二路口相机雷达开始记录数据
+
+# 训练集雷达离路面约 0.8 m；个别路口的虚拟 ego 站在高台上，目标在雷达系里整体偏低
+# （junc2 真值中心 z 中位数约 -2.1 m），会掉出 pv_rcnn 的训练分布，置信度被压低。
+# 推理前把送检点云的整体 z 抬高，读回检测框时再减回去；原始点云/标签和世界坐标不受影响。
+Z_OFFSET_BY_JUNC = {
+    2: 2.6,   # 11 帧实测：Car 4.5→5.9/6，Pedestrian 1.1→6.9/10（阈值 0.6）
+}
+
+
+def get_z_offset(junc):
+    """按路口号返回推理前的点云 z 抬高量（m），未知路口返回 0。"""
+    s = str(junc)
+    tail = s.split('junc')[-1] if 'junc' in s else s.rsplit('_', 1)[-1]
+    if tail.isdigit():
+        return float(Z_OFFSET_BY_JUNC.get(int(tail), 0.0))
+    return 0.0
+
 
 config_path = "sensor_config.json"
 # 定义全局变量
@@ -55,15 +77,6 @@ base_frame = None
 extra_time = 0
 # yolo子进程所用时间
 yolo_time = 0
-# ptd、img 去重集合，用于应用层重传后的去重
-received_ptd = {}
-received_img = {}
-# 发送端记录
-ptd_sent_record = {}
-# v2x 应用层重传
-RETX_WINDOW = 10          # 每帧消息在 RETX_WINDOW 帧后补发一次，错开约 5.5 秒
-ptd_history = deque(maxlen=RETX_WINDOW)   # ptd 发送历史
-img_history = {}                           # camera_id -> deque(maxlen=RETX_WINDOW)
 
 relativePose_to_egoVehicle = {
        "back_camera": [-7.00, 0.00, 2.62, -180.00, 0.00, 0.00],    # 1
@@ -245,7 +258,7 @@ def save_point_label(world, location, lidar_to_world_inv, time_stamp, all_vehicl
         bbox_z = bounding_box.location.z
         location = vehicle.get_transform().location
         rotation = vehicle.get_transform().rotation
-        bounding_box_location = np.array([location.x, location.y, bbox_z, 1])
+        bounding_box_location = np.array([location.x, location.y, location.z + bbox_z, 1])
         # 使用逆变换矩阵将位置从世界坐标系转换到雷达坐标系
         bounding_box_location_lidar = lidar_to_world_inv @ bounding_box_location  # 矩阵乘法
         bounding_box_location_lidar = bounding_box_location_lidar[:3]  # 去掉齐次坐标部分，得到三维坐标
@@ -313,12 +326,14 @@ def save_point_label(world, location, lidar_to_world_inv, time_stamp, all_vehicl
 
 
     # 获取行人标签
-    for pedestrian in pedestrian_list:
+    step = 2  # 每隔1个元素遍历（步长为2）
+    for pedestrian in pedestrian_list[1::step]:
+        # for pedestrian in pedestrian_list:
         bounding_box = pedestrian.bounding_box
         bbox_z = bounding_box.location.z
         location = pedestrian.get_transform().location
         rotation = pedestrian.get_transform().rotation
-        bounding_box_location = np.array([location.x, location.y, bbox_z, 1])
+        bounding_box_location = np.array([location.x, location.y, location.z + bbox_z, 1])
         # 使用逆变换矩阵将位置从世界坐标系转换到雷达坐标系
         bounding_box_location_lidar = lidar_to_world_inv @ bounding_box_location  # 矩阵乘法
         bounding_box_location_lidar = bounding_box_location_lidar[:3]  # 去掉齐次坐标部分，得到三维坐标
@@ -434,72 +449,39 @@ def save_point_label(world, location, lidar_to_world_inv, time_stamp, all_vehicl
 
 
 def send_v2x_message_lidar(lidar_data, sensor, pkl_file_path, junc, world):
-    # 调试日志：记录每一帧读到的检测结果与发送情况
-    dbg_log = "detection_logs/_send_lidar.log"
     try:
         # 1. 读取 pkl 文件获取帧 ID
         with open(pkl_file_path, 'rb') as f:
             data = pickle.load(f)
-
-        raw_len = len(data) if isinstance(data, list) else -1
         if isinstance(data, list):
             data = data[0]
+        # 送检点云抬高过，检测框 z 要减回去，保证发送的是原始雷达坐标系
+        z_offset = get_z_offset(junc)
+        if z_offset and isinstance(data, dict) and data.get('boxes_lidar') is not None:
+            boxes_lidar = np.asarray(data['boxes_lidar'])
+            if boxes_lidar.size:
+                boxes_lidar[:, 2] -= z_offset
+                data['boxes_lidar'] = boxes_lidar
         # 获取 frame_id 并转为字符串 (如果没有则默认为 "0")
         frame_id = str(data.get('frame_id', '0'))
 
-        n_box = len(data.get('boxes_lidar', [])) if isinstance(data, dict) else -1
-        scores = data.get('score', []) if isinstance(data, dict) else []
-        score_str = [round(float(s), 3) for s in scores]
-
-        with open(dbg_log, 'a') as lf:
-            lf.write(f"[发送] pkl元素数={raw_len}, frame_id={frame_id}, 框数={n_box}, scores={score_str}\n")
+        # # 获取当前时间戳 (保留4位小数即可)
+        # current_time = f"{time.time() - extra_time:.4f}"
 
         send_lidar_message(data, sensor, world, junc)
+        # 拼接成最简单的纯文本字符串，用逗号隔开
+        # text_payload = f"{frame_id},{current_time},{junc},点云数据"
+        # msg = carla.CustomV2XBytes()
+        # msg.set_bytes(bytearray(text_payload, 'utf-8'))
+        # sensor.send(msg)
 
     except Exception as e:
         import traceback
-        with open(dbg_log, 'a') as lf:
-            lf.write(f"[异常] {e}\n{traceback.format_exc()}\n")
         traceback.print_exc()
         print(f"[发包报错]: {e}")
 
 def send_lidar_message(data, sensor, world, junc):
-    global ptd_history
-    global ptd_sent_record
-    # 首次发送该帧时，把本帧要发送的全部检测框数据、路口号与发送时间完整记录下来，
-    # 用于无线丢包整帧缺失时，把真实数据兜底补写回 v2x_latency_logs
-    frame_id = str(data['frame_id'])
-    if frame_id not in ptd_sent_record:
-        send_time = time.time() - extra_time
-        simple_junc = junc.split('_')[-1] if isinstance(junc, str) and '_' in junc else junc
-        boxes_lidar = data.get('boxes_lidar')
-        scores = data.get('score')
-        target_list = []
-        if boxes_lidar is not None and scores is not None and len(boxes_lidar) > 0:
-            for i in range(len(boxes_lidar)):
-                if scores[i] > 0.6:
-                    box = boxes_lidar[i]
-                    target_list.append(tuple(box[:7]))
-        ptd_sent_record[frame_id] = (send_time, simple_junc, target_list)
-
-    # 跨帧重传
-    n = len(ptd_history)
-    if n >= RETX_WINDOW:
-        _send_ptd_once(ptd_history[0], sensor, world, junc)
-    if n >= RETX_WINDOW // 2:
-        _send_ptd_once(ptd_history[n - RETX_WINDOW // 2], sensor, world, junc)
-
-    # 发送当前帧（连发 2 次，间隔 0.1s 提供短时冗余）
-    _send_ptd_once(data, sensor, world, junc)
-    time.sleep(0.1)
-    _send_ptd_once(data, sensor, world, junc)
-
-    # 当前帧入历史队列
-    ptd_history.append(data)
-
-
-def _send_ptd_once(data, sensor, world, junc):
-    # 发送某一帧的全部 ptd 消息
+    # 将核心数据提取出来
     boxes_lidar = data['boxes_lidar']
     scores = data['score']
     frame_id = data['frame_id']
@@ -671,7 +653,13 @@ def save_radar_data(radar_data, world, ego_vehicle_transform, actual_vehicle_num
     # 保存备份用于目标检测
     target_dir = "/home/yons/traffic_twin/waypoint_control/multi_obj_track/OpenPCDet/data/custom/points"
     clear_folder_contents(target_dir)
-    np.save(os.path.join(target_dir, f"{file_num}.npy"), datalogpy)
+    # 送检副本按路口做 z 归一化；train_data 里的原始点云保持不动
+    z_offset = get_z_offset(junc)
+    infer_points = datalogpy
+    if z_offset:
+        infer_points = datalogpy.copy()
+        infer_points[:, 2] += z_offset
+    np.save(os.path.join(target_dir, f"{file_num}.npy"), infer_points)
     # 2. 保存 label 为 .txt
     label_folder = create_label_folder(town_folder, junc)
     with open(os.path.join(label_folder, f"{file_num}.txt"), 'w') as f:
@@ -721,11 +709,10 @@ def save_radar_data(radar_data, world, ego_vehicle_transform, actual_vehicle_num
     with open(dir_val, 'w') as f:
         f.write(str(file_num) + "\n")  # 添加换行符
 
-    # 触发常驻检测服务
-    request_file = "/home/yons/traffic_twin/waypoint_control/multi_obj_track/OpenPCDet/detection_request.txt"
-    with open(request_file, 'w') as f:
-        f.write(str(file_num))
-    wait_for_detection(file_num)
+    # 运行自动化目标检测脚本
+    duration = run_shell_script()
+    global extra_time
+    extra_time += duration
 
     sensor = sensors["v2x_point"]
     pkl_file_path = "/home/yons/traffic_twin/waypoint_control/multi_obj_track/OpenPCDet/output/cfgs/custom_models/pv_rcnn/default/pv_rcnn/default/pv_rcnn/default/eval/epoch_no_number/val/default/result.pkl"
@@ -859,7 +846,6 @@ def send_v2x_message_camera(sensor, junc, frame_id, result, camera_id, pca_model
         orig_img = result.orig_img if hasattr(result, 'orig_img') else image
 
         number = 0
-        payloads = []  # 本帧要发送的全部消息字节流（bytearray）
 
         # 遍历图片中的每一个检测框
         for i in range(len(boxes)):
@@ -905,8 +891,10 @@ def send_v2x_message_camera(sensor, junc, frame_id, result, camera_id, pca_model
                             frameid = int(frame_id)
                             # junc_id = int(junc[4:])
 
-                            binary_payload = struct.pack('<i 5s 20s i 24s', frameid, junc.encode('utf-8'), camera_id.encode('utf-8'), number, feature_bytes)
-                            payloads.append(bytearray(binary_payload))
+                            text_payload = struct.pack('<i 5s 20s i 24s', frameid, junc.encode('utf-8'), camera_id.encode('utf-8'), number, feature_bytes)
+                            msg = carla.CustomV2XBytes()
+                            msg.set_bytes(bytearray(text_payload))
+                            sensor.send(msg)
 
                     x = format_8_chars(x)
                     y = format_8_chars(y)
@@ -917,34 +905,9 @@ def send_v2x_message_camera(sensor, junc, frame_id, result, camera_id, pca_model
                     final_type = "person" if class_name == "person" else "vehicle"
 
                     text_payload = f"{frame_id},{junc},{camera_id},{final_type},{current_time},{x},{y},{w},{h},{number},img"
-                    payloads.append(bytearray(text_payload, 'utf-8'))
-
-        # 本帧没有有效消息，直接返回
-        if not payloads:
-            return
-
-        # 跨帧重传：补发该相机历史里错开的两帧，覆盖突发丢包窗口
-        hist = img_history.setdefault(camera_id, deque(maxlen=RETX_WINDOW))
-        n = len(hist)
-        if n >= RETX_WINDOW:
-            for old_payload in hist[0]:
-                msg = carla.CustomV2XBytes()
-                msg.set_bytes(old_payload)
-                sensor.send(msg)
-        if n >= RETX_WINDOW // 2:
-            for old_payload in hist[n - RETX_WINDOW // 2]:
-                msg = carla.CustomV2XBytes()
-                msg.set_bytes(old_payload)
-                sensor.send(msg)
-
-        # 发送当前帧全部消息
-        for payload in payloads:
-            msg = carla.CustomV2XBytes()
-            msg.set_bytes(payload)
-            sensor.send(msg)
-
-        # 当前帧入历史队列
-        hist.append(payloads)
+                    msg = carla.CustomV2XBytes()
+                    msg.set_bytes(bytearray(text_payload, 'utf-8'))
+                    sensor.send(msg)
 
     except Exception as e:
         import traceback
@@ -1115,72 +1078,433 @@ def filter_vehicle_blueprinter(vehicle_blueprints):
 #         print(f"Spawned vehicle: {vehicle.id}")
 #
 #     return vehicle_list
-def spawn_autonomous_vehicles(world, tm, junction_weights, num_vehicles, random_seed=42):
+# 车辆状态：
+#   _JUNCTION_CENTERS     路口 ID -> 路口中心（路线半径以它为准）
+#   _JUNCTION_WPS         路口 ID -> 该路口的一个 waypoint（构建路线用）
+#   _VEHICLE_BPS          可用车辆蓝图
+#   _VEHICLE_ROUTE_STATE  actor.id -> {终点, 期望速度, 是否已设速, 是否已刹停}
+# 车辆只在开头生成一次，沿固定 tm.set_path 路线行驶，到终点后原地刹停；
+# 运行时不做任何销毁/补生成，保证多次运行的场景完全一致。
+_JUNCTION_CENTERS = {}
+_JUNCTION_WPS = {}
+_VEHICLE_BPS = []
+_VEHICLE_ROUTE_STATE = {}
+# 检测区中心（ego 位置），用于判断车辆是否跑出检测范围
+_VEHICLE_DETECTION_ANCHOR = None
+# 车型按固定顺序循环分配（而不是随机挑选），保证每次运行的车型序列一致
+_VEHICLE_BP_CURSOR = 0
+
+# 路线终点距 ego 的最大距离。检测范围是 ±51.2 m，留 6 m 余量，
+# 保证车停稳后整车仍落在点云和标签范围内。
+# 起点允许在检测区外：大路口的生成点距中心 60~80 m，车会从区外开进来。
+VEHICLE_ROUTE_RADIUS = 45.0
+# 车辆走完整条路线所需时间（秒）：落地缓冲 + 500 帧采集，
+# 让车辆整个采集过程都在移动，最后在检测区内刹停。
+VEHICLE_ROUTE_TRAVEL_TIME = (DATA_MUN + DROP_BUFFER_TIME) * 0.05
+VEHICLE_ROUTE_MIN_SPEED = 1.5   # m/s
+VEHICLE_ROUTE_MAX_SPEED = 6.0   # m/s
+VEHICLE_MAX_MOVEMENT_YAW = 150.0
+VEHICLE_PHASE_CONFLICT_DIST = 3.0
+
+
+def _dist_2d(a, b):
+    return math.hypot(a.x - b.x, a.y - b.y)
+
+
+def _pick_same_lane(waypoints, ref_wp):
+    """next()/previous() 可能返回多条车道，优先取和参考车道相同的一条。"""
+    if not waypoints:
+        return None
+    for wp in waypoints:
+        if wp.road_id == ref_wp.road_id and wp.lane_id == ref_wp.lane_id:
+            return wp
+    for wp in waypoints:
+        if wp.lane_id == ref_wp.lane_id:
+            return wp
+    return waypoints[0]
+
+
+def _approach_path(entry_wp, spawn_wp, step=2.0):
+    """生成点 -> 路口边界，沿进口车道按行驶方向排列。"""
+    path = []
+    d = _dist_2d(spawn_wp.transform.location, entry_wp.transform.location)
+    while d > step:
+        prev = entry_wp.previous(d)
+        if not prev:
+            break
+        path.append(_pick_same_lane(prev, spawn_wp).transform.location)
+        d -= step
+    path.append(entry_wp.transform.location)
+    return path
+
+
+def _junction_path(entry_wp, exit_wp, step=2.0):
+    """沿路口内车道链从入口走到出口，返回 (路径点, 是否到达出口)。"""
+    exit_loc = exit_wp.transform.location
+    points = [entry_wp.transform.location]
+    cur = entry_wp
+    reached = False
+    for _ in range(300):
+        if _dist_2d(cur.transform.location, exit_loc) < 3.0:
+            reached = True
+            break
+        nxt = cur.next(step)
+        if not nxt:
+            break
+        nwp = _pick_same_lane(nxt, cur)
+        if _dist_2d(nwp.transform.location, cur.transform.location) < 1e-3:
+            break
+        points.append(nwp.transform.location)
+        cur = nwp
+    if not reached:
+        return points, False
+    points.append(exit_loc)
+    return points, True
+
+
+def _exit_path(exit_wp, forward_distance=60.0, step=2.0):
+    """出口后沿出口车道延伸；最终会被路线半径截断。"""
+    path = []
+    cur = exit_wp
+    travelled = 0.0
+    while travelled < forward_distance:
+        nxt = cur.next(step)
+        if not nxt:
+            break
+        nwp = _pick_same_lane(nxt, exit_wp)
+        path.append(nwp.transform.location)
+        travelled += _dist_2d(cur.transform.location, nwp.transform.location)
+        cur = nwp
+    return path
+
+
+def _build_route_path(entry_wp, exit_wp, spawn_wp, junction_points):
+    """生成点 -> 路口 -> 出口后延伸，组成完整的固定路线。"""
+    path = _approach_path(entry_wp, spawn_wp)
+    # junction_points 的第一个点就是入口，approach 末尾已经有了，跳过重复点。
+    path.extend(junction_points[1:])
+    path.extend(_exit_path(exit_wp))
+    return path
+
+
+def _truncate_path_to_radius(path, anchor, radius):
+    """保留路径直到最后一个落在检测区内的点，之后的出口延伸段丢弃。
+
+    起点（生成点）允许在检测区外：大路口入口本身就离 ego 三四十米，
+    强行要求整条路径都在半径内会把所有路线都砍成 1 个点。
+    车辆从区外开进来，终点留在区内并经 update_route_vehicles 刹停。
+    整条路径都不在区内说明该路口不在检测范围，返回空列表以丢弃该 spec。
+    """
+    last_inside = -1
+    for i, point in enumerate(path):
+        if _dist_2d(point, anchor) <= radius:
+            last_inside = i
+    if last_inside < 0:
+        return []
+    return path[:last_inside + 1]
+
+
+def _path_length(path):
+    return sum(_dist_2d(path[i], path[i + 1])
+               for i in range(len(path) - 1))
+
+
+def _polyline_min_dist(points_a, points_b):
+    return min(_dist_2d(a, b) for a in points_a for b in points_b)
+
+
+def _build_conflict_phases(movements, conflict_dist):
+    """按路径冲突给 movement 分组（贪心图着色），返回 {phase: [spec, ...]}。
+
+    同一相位内任意两条路径互不冲突，可以一次全部生成且全程不用换批。
+    """
+    count = len(movements)
+    conflicts = [set() for _ in range(count)]
+    for i in range(count):
+        for j in range(i + 1, count):
+            if _polyline_min_dist(
+                    movements[i]["junction_points"],
+                    movements[j]["junction_points"]) < conflict_dist:
+                conflicts[i].add(j)
+                conflicts[j].add(i)
+
+    order = sorted(range(count), key=lambda i: (-len(conflicts[i]), i))
+    colors = {}
+    for i in order:
+        used = {colors[j] for j in conflicts[i] if j in colors}
+        color = 0
+        while color in used:
+            color += 1
+        colors[i] = color
+
+    phases = {}
+    for i, color in colors.items():
+        for spec in movements[i]["specs"]:
+            phases.setdefault(color, []).append(spec)
+    return phases
+
+
+def build_route_specs(junction_wp, center, anchor=None,
+                      offsets=VEHICLE_SPAWN_OFFSETS,
+                      conflict_dist=VEHICLE_PHASE_CONFLICT_DIST):
+    """为一个路口构造固定路线：每个进口方向一条，方向随机分布。
+
+    anchor 是检测区中心（ego 位置）；不给时退回用路口中心。
+    路线起点统一挪到检测区边缘（距 anchor <= VEHICLE_ROUTE_RADIUS），
+    这样采集开始时所有方向的车都在检测范围内，不会只从一个方向开进来。
+    每个 spec 含生成位置/朝向、从生成点起的剩余路线、长度和速度。
+    """
+    if anchor is None:
+        anchor = center
+    junction_id = junction_wp.junction_id
+    specs = []
+    seen_movements = set()
+    seen_spawns = set()
+    for entry_wp, exit_wp in junction_wp.get_junction().get_waypoints(
+            carla.LaneType.Driving):
+        yaw_diff = abs((exit_wp.transform.rotation.yaw
+                        - entry_wp.transform.rotation.yaw + 180.0) % 360.0
+                       - 180.0)
+        if yaw_diff > VEHICLE_MAX_MOVEMENT_YAW:
+            continue
+        movement_key = (entry_wp.road_id, entry_wp.lane_id,
+                        exit_wp.road_id, exit_wp.lane_id)
+        if movement_key in seen_movements:
+            continue
+
+        junction_points, reached = _junction_path(entry_wp, exit_wp)
+        if not reached:
+            continue
+
+        # 路线从进口前 offsets[0] 米开始，先按检测半径截断，
+        # 再把起点挪到检测区内，保证车一生成就能被雷达看到
+        prev_wps = entry_wp.previous(offsets[0])
+        spawn_wp = (_pick_same_lane(prev_wps, entry_wp)
+                    if prev_wps else entry_wp)
+        path = _truncate_path_to_radius(
+            _build_route_path(entry_wp, exit_wp, spawn_wp,
+                              junction_points),
+            anchor, VEHICLE_ROUTE_RADIUS)
+        first_inside = next(
+            (i for i, point in enumerate(path)
+             if _dist_2d(point, anchor) <= VEHICLE_ROUTE_RADIUS), None)
+        if first_inside is None:
+            continue
+        path = path[first_inside:]
+        length = _path_length(path)
+        if len(path) < 3 or length < 5.0:
+            continue
+
+        # 不同 movement 可能共享同一条进口车道，生成点会重合，
+        # 同时生成必然失败，这里只保留第一条
+        spawn_key = (round(path[0].x, 1), round(path[0].y, 1))
+        if spawn_key in seen_spawns:
+            continue
+        seen_spawns.add(spawn_key)
+
+        # 生成朝向用路线前两点的方向，避免受生成 waypoint 朝向影响
+        yaw = math.degrees(math.atan2(path[1].y - path[0].y,
+                                      path[1].x - path[0].x))
+        speed = min(VEHICLE_ROUTE_MAX_SPEED,
+                    max(VEHICLE_ROUTE_MIN_SPEED,
+                        length / VEHICLE_ROUTE_TRAVEL_TIME))
+        specs.append({
+            "junction_id": junction_id,
+            "spawn_location": path[0],
+            "rotation": carla.Rotation(yaw=yaw),
+            "spawn_dist": _dist_2d(path[0], anchor),
+            "path": path,
+            "length": length,
+            "speed": speed,
+        })
+        seen_movements.add(movement_key)
+
+    return specs
+
+
+def _spawn_route_vehicle(world, tm, spec):
+    """按 spec 生成一辆车并设置固定路线；失败返回 None。
+
+    起点偶尔会被路口的静态物挡住，依次沿路线前移 6/12 m 再试。
+    """
+    global _VEHICLE_BP_CURSOR
+    if not _VEHICLE_BPS:
+        return None
+    path = spec["path"]
+    for shift in (0, 3, 6):
+        if shift and shift >= len(path) - 2:
+            continue
+        loc = path[shift]
+        rotation = spec["rotation"]
+        if shift:
+            yaw = math.degrees(math.atan2(path[shift + 1].y - loc.y,
+                                          path[shift + 1].x - loc.x))
+            rotation = carla.Rotation(yaw=yaw)
+        spawn_transform = carla.Transform(
+            carla.Location(x=loc.x, y=loc.y, z=loc.z + 0.5), rotation)
+        vehicle_bp = _VEHICLE_BPS[_VEHICLE_BP_CURSOR % len(_VEHICLE_BPS)]
+        _VEHICLE_BP_CURSOR += 1
+        vehicle = world.try_spawn_actor(vehicle_bp, spawn_transform)
+        if vehicle is None:
+            continue
+
+        # 显式绑定到同一 TM 端口，保证每次运行使用同一个控制器实例
+        vehicle.set_autopilot(True, tm.get_port())
+        tm.ignore_lights_percentage(vehicle, 100)
+        tm.ignore_signs_percentage(vehicle, 100)
+        # 指定完整路线，车不会在路口随机转向
+        tm.set_path(vehicle, path[shift:])
+        _VEHICLE_ROUTE_STATE[vehicle.id] = {
+            "end": path[-1],
+            "desired_speed": spec["speed"],
+            "speed_applied": False,
+            "parked": False,
+            "anchor": _VEHICLE_DETECTION_ANCHOR,
+            "entered": False,
+        }
+        return vehicle
+    return None
+
+
+def spawn_autonomous_vehicles(world, tm, junction_weights, num_vehicles,
+                              random_seed=42, ego_location=None):
+    """为每个目标路口生成一批固定路线车辆，全程不做销毁/补生成。"""
+    global _VEHICLE_BP_CURSOR, _VEHICLE_DETECTION_ANCHOR
     random.seed(random_seed)
     np.random.seed(random_seed)
     vehicle_list = []
+    _JUNCTION_CENTERS.clear()
+    _JUNCTION_WPS.clear()
+    _VEHICLE_ROUTE_STATE.clear()
+    _VEHICLE_BP_CURSOR = 0
+    _VEHICLE_DETECTION_ANCHOR = ego_location
 
     carla_map = world.get_map()
-    filter_bike_blueprinter = filter_vehicle_blueprinter(world.get_blueprint_library().filter('vehicle.*'))
-    all_waypoints = carla_map.generate_waypoints(distance=2.0)
+    _VEHICLE_BPS[:] = filter_vehicle_blueprinter(
+        world.get_blueprint_library().filter('vehicle.*'))
 
-    # 提取各个路口外的入口点
-    junction_entries = {jid: [] for jid in junction_weights.keys()}
-    processed_jids = set()
+    # 记录各目标路口的一个 waypoint 和中心
+    for wp in carla_map.generate_waypoints(distance=2.0):
+        if not wp.is_junction or wp.junction_id not in junction_weights:
+            continue
+        jid = wp.junction_id
+        if jid in _JUNCTION_WPS:
+            continue
+        _JUNCTION_WPS[jid] = wp
+        center = wp.get_junction().bounding_box.location
+        _JUNCTION_CENTERS[jid] = carla.Location(
+            x=center.x, y=center.y, z=center.z)
 
-    for wp in all_waypoints:
-        if wp.is_junction and wp.junction_id in junction_weights:
-            jid = wp.junction_id
-            if jid not in processed_jids:
-                processed_jids.add(jid)
-                junction = wp.get_junction()
-                waypoint_pairs = junction.get_waypoints(carla.LaneType.Driving)
-                for entry_wp, _ in waypoint_pairs:
-                    outside_wps = entry_wp.previous(15.0)
-                    if outside_wps:
-                        junction_entries[jid].append(outside_wps[0])
+    # 先为每个目标路口构建固定路线；与 ego 检测范围没有交集的路口直接跳过，
+    # 不参与配额——那些路口离 ego 几百米，ego 的点云里本来也看不到。
+    route_specs = {}
+    for jid, wp in _JUNCTION_WPS.items():
+        specs = build_route_specs(
+            wp, _JUNCTION_CENTERS[jid], anchor=ego_location)
+        if specs:
+            route_specs[jid] = specs
+        else:
+            print(f"路口 {jid}: 固定路线与 ego 检测范围无交集，跳过")
 
-    valid_jids = {jid: w for jid, w in junction_weights.items() if len(junction_entries[jid]) > 0}
-    if not valid_jids:
-        print("警告: 未检测到有效的路口入口点！")
+    if not route_specs:
+        print("警告: 没有与 ego 检测范围相交的固定路线，未生成车辆！")
         return []
+
+    valid_jids = {jid: w for jid, w in junction_weights.items()
+                  if jid in route_specs}
 
     # 按加权计算各路口车辆配额
     total_weight = sum(valid_jids.values())
-    normalized_weights = {jid: w / total_weight for jid, w in valid_jids.items()}
-
     assigned_counts = {}
     remaining_vehicles = num_vehicles
-    for jid, weight in normalized_weights.items():
-        count = int(num_vehicles * weight)
+    for jid, weight in valid_jids.items():
+        count = int(num_vehicles * weight / total_weight)
         assigned_counts[jid] = count
         remaining_vehicles -= count
-
     if remaining_vehicles > 0:
-        assigned_counts[max(normalized_weights, key=normalized_weights.get)] += remaining_vehicles
+        assigned_counts[max(valid_jids, key=valid_jids.get)] += remaining_vehicles
 
-    # 按配额生成车辆
-    for start_jid, count in assigned_counts.items():
-        entry_points = junction_entries[start_jid]
-        if not entry_points:
+    # 每个进口方向一条路线，固定种子洗牌保证每次运行一致
+    for jid, quota in assigned_counts.items():
+        specs = list(route_specs[jid])
+        random.Random(f"routes-{jid}").shuffle(specs)
+        spawned = 0
+        failed = 0
+        for spec in specs:
+            if spawned >= quota:
+                break
+            vehicle = _spawn_route_vehicle(world, tm, spec)
+            if vehicle is not None:
+                vehicle_list.append(vehicle)
+                spawned += 1
+            else:
+                failed += 1
+        lengths = [spec["length"] for spec in specs]
+        speeds = [spec["speed"] for spec in specs]
+        print(f"路口 {jid}: 配额 {quota} 辆，随机方向路线 {len(specs)} 条，"
+              f"实际生成 {spawned} 辆（失败 {failed}；路线 {min(lengths):.1f}~"
+              f"{max(lengths):.1f} m，速度 {min(speeds):.2f}~"
+              f"{max(speeds):.2f} m/s）")
+
+    print(f"共生成 {len(vehicle_list)} 辆车，全程沿固定路线行驶，"
+          f"不做运行时销毁/补生成。")
+    return vehicle_list
+
+
+
+
+def _park_route_vehicle(vehicle, state):
+    """退出 TM 并刹停，车辆留在原地但不再销毁。"""
+    vehicle.set_autopilot(False)
+    vehicle.apply_control(
+        carla.VehicleControl(throttle=0.0, brake=1.0))
+    state["parked"] = True
+
+
+def update_route_vehicles(tm, vehicles):
+    """每帧更新固定路线车辆：设置速度，到达终点后原地刹停。
+
+    没有销毁/补生成，车辆始终是开头生成的那一批，重复运行场景一致。
+    """
+    for vehicle in vehicles:
+        state = _VEHICLE_ROUTE_STATE.get(vehicle.id)
+        if state is None or state["parked"]:
+            continue
+        try:
+            loc = vehicle.get_location()
+        except RuntimeError:
             continue
 
-        for _ in range(count):
-            start_wp = random.choice(entry_points)
-            transform = start_wp.transform
-            transform.location.z += 0.5
+        # HUTB 的 get_speed_limit() 恒为 0，不能用百分比限速——那样车会
+        # 一直以 TM 默认速度冲过终点。set_desired_speed 实测单位是 km/h
+        # （期望 4.19 m/s 时车跑 1.14 m/s，正好差 3.6 倍），所以要乘 3.6。
+        if not state["speed_applied"]:
+            if hasattr(tm, 'set_desired_speed'):
+                tm.set_desired_speed(
+                    vehicle, state["desired_speed"] * 3.6)
+                state["speed_applied"] = True
+            else:
+                limit = vehicle.get_speed_limit()  # km/h
+                if limit and limit > 1.0:
+                    pct = (state["desired_speed"] * 3.6 / limit - 1.0) * 100.0
+                    tm.vehicle_percentage_speed_difference(vehicle, pct)
+                    state["speed_applied"] = True
 
-            vehicle_bp = random.choice(filter_bike_blueprinter)
-            vehicle = world.try_spawn_actor(vehicle_bp, transform)
+        # 兜底：车已经进过检测区又开出去（例如 TM 在路径终点后恢复
+        # 随机驾驶），直接刹停，避免目标从检测区里消失。
+        anchor = state.get("anchor")
+        if anchor is not None:
+            # 留 3 m 余量：路口内避让可能让车短暂偏离路线
+            if _dist_2d(loc, anchor) <= VEHICLE_ROUTE_RADIUS + 3.0:
+                state["entered"] = True
+            elif state["entered"]:
+                _park_route_vehicle(vehicle, state)
+                continue
 
-            if vehicle:
-                vehicle.set_autopilot(True)
-                tm.ignore_lights_percentage(vehicle, 100)
-                # 已移除 GlobalRoutePlanner 和 tm.set_path 跨路口导航逻辑
-                vehicle_list.append(vehicle)
+        # 到终点后退出 TM 并刹停，保证车辆留在检测区内
+        if _dist_2d(loc, state["end"]) <= 3.0:
+            _park_route_vehicle(vehicle, state)
 
-    print(f"成功按加权在各路口外生成了 {len(vehicle_list)} 辆车（本地行驶，无跨路口导航）。")
-    return vehicle_list
 
 def create_pedestrian_generator(world, seed=42):
     # 获取行人蓝图（排除小孩）
@@ -1326,24 +1650,93 @@ def create_pedestrian_generator(world, seed=42):
 #
 #     print(f"轨迹生成完毕！已将 {generated_count} 名行人的轨迹保存在 {filepath}！")
 #     return final_script
+def _expand_sidewalk_candidates(seed_lanes, anchor, max_dist, step=2.0,
+                                ref_z=None):
+    """从人行道 waypoint 沿 next/previous 扩展，收集 anchor 附近的位置。
+
+    generate_waypoints 只返回 Driving 车道，直接投影得到的 sidewalk 点
+    在 ego 附近只有十几个，不够生成几十个行人。沿人行道每 step 米走一遍，
+    可以得到上百个间距均匀、互不重叠的生成点。ref_z 给了就跳过
+    高程差超过 2 m 的点，避免沿人行道走到高架/地下层。
+    """
+    points = {}
+    for seed in seed_lanes:
+        for direction in ('next', 'previous'):
+            cur = seed
+            travelled = 0.0
+            while travelled <= max_dist * 2.0:
+                loc = cur.transform.location
+                # 高程不符的点不用，但仍沿链继续走，可能回到同层
+                if ((ref_z is None or abs(loc.z - ref_z) <= 2.0)
+                        and _dist_2d(loc, anchor) <= max_dist):
+                    key = (round(loc.x, 1), round(loc.y, 1))
+                    if key not in points:
+                        points[key] = (
+                            carla.Location(x=loc.x, y=loc.y, z=loc.z + 0.2),
+                            cur.transform.rotation.yaw)
+                step_wps = getattr(cur, direction)(step)
+                if not step_wps:
+                    break
+                nxt = None
+                for cand in step_wps:
+                    if (cand.road_id == cur.road_id
+                            and cand.lane_id == cur.lane_id):
+                        nxt = cand
+                        break
+                if nxt is None:
+                    nxt = step_wps[0]
+                d = _dist_2d(nxt.transform.location, cur.transform.location)
+                if d < 1e-3:
+                    break
+                travelled += d
+                cur = nxt
+    return list(points.values())
+
+
 def get_or_create_pedestrian_script(
         world,
-        num_pedestrians=40,
-        filepath="HutbCarlaCity_pedestrians_generates_trajectory.json",
+        num_pedestrians=50,
+        filepath=None,  # None 时按当前地图名自动生成，如 HutbCarlaCity_pedestrians_generates_trajectory.json
         seed=2024,
-        target_junction_ids=[2121, 398, 576, 626, 510],  # 目标路口ID列表
-        radius=35.0,  # 在路口中心多少米范围内生成（起点）
-        min_distance=30.0  # 终点全图随机，距离可以要求大一点
+        target_junction_ids=None,  # None 时按地图从 config.py 读取
+        radius=52.0,  # 在路口中心多少米范围内找人行道（起点）
+        min_distance=30.0,  # 终点全图随机，距离可以要求大一点
+        anchor=None,  # ego 位置：给了就只在这个位置附近生成行人
+        max_spawn_dist=48.0  # 行人生成点距 anchor 的最大距离
 ):
+    # 地图名同时决定轨迹缓存文件名和目标路口配置
+    map_name = world.get_map().name.rsplit('/', 1)[-1]
+    if map_name.endswith('.umap'):
+        map_name = map_name[:-5]
+    if target_junction_ids is None:
+        target_junction_ids = get_junction_config(map_name)["pedestrian_junctions"]
+    if filepath is None:
+        if anchor is not None:
+            # 按 ego 坐标单独缓存，避免和“五个路口均分”的旧缓存混用
+            filepath = (f"{map_name}_pedestrians_ego_"
+                        f"{round(anchor.x)}_{round(anchor.y)}.json")
+        else:
+            filepath = f"{map_name}_pedestrians_generates_trajectory.json"
+
     if os.path.exists(filepath):
         with open(filepath, 'r') as f:
             raw_script = json.load(f)
 
         if len(raw_script) > 0:
-            print(f" 已找到轨迹 ")
+            print(f" 已找到轨迹文件 {filepath}")
             final_script = []
+            used_locs = []
             for item in raw_script:
                 spawn_loc = carla.Location(x=item["spawn_x"], y=item["spawn_y"], z=item["spawn_z"])
+                # 给了 ego 位置时只保留检测区附近的轨迹
+                if (anchor is not None
+                        and _dist_2d(spawn_loc, anchor) > max_spawn_dist):
+                    continue
+                # 旧缓存里存在间距不到 2 m 的重复点，同时生成会因碰撞失败，先过滤掉。
+                if any(_dist_2d(spawn_loc, used_loc) < PEDESTRIAN_SPAWN_MIN_DIST
+                       for used_loc in used_locs):
+                    continue
+                used_locs.append(spawn_loc)
                 dest_loc = carla.Location(x=item["dest_x"], y=item["dest_y"], z=item["dest_z"])
                 final_script.append({
                     "spawn_point": carla.Transform(spawn_loc),
@@ -1351,81 +1744,165 @@ def get_or_create_pedestrian_script(
                     "speed": item["speed"]
                 })
             print(f" 成功加载 {len(final_script)} 名行人的运动轨迹！")
-            return final_script
+            # 缓存里 ego 附近的行人够用就直接返回；anchor 模式下只取
+            # 前 num_pedestrians 条，避免人数被之前生成的大缓存撑大
+            if final_script and (anchor is None
+                                 or len(final_script) >= num_pedestrians):
+                if anchor is not None and len(final_script) > num_pedestrians:
+                    print(f" 缓存条目多于需求，只使用前 {num_pedestrians} 名")
+                    return final_script[:num_pedestrians]
+                return final_script
+            if anchor is not None:
+                print(f" 缓存中 ego 附近只有 {len(final_script)} 名行人，"
+                      f"重新生成 {num_pedestrians} 名")
 
     carla_map = world.get_map()
     all_wps = carla_map.generate_waypoints(distance=2.0)
 
-    # 获取目标路口中心并加入提前跳出优化
+    # 获取目标路口中心。z 用路口内 waypoint 的平均高程，
+    # 避免 baidutest2test 这种高架地图上 bounding_box 的 z 不可靠。
     junction_centers = {}
+    junction_z_sums = {}
+    junction_z_counts = {}
     if target_junction_ids:
-        seen_ids = set()
-        target_count = len(set(target_junction_ids))
         for wp in all_wps:
-            if wp.is_junction:
-                j = wp.get_junction()
-                if j.id in target_junction_ids and j.id not in seen_ids:
-                    junction_centers[j.id] = j.bounding_box.location
-                    seen_ids.add(j.id)
-                    if len(seen_ids) == target_count:
-                        break
+            if not wp.is_junction:
+                continue
+            j_id = wp.junction_id
+            if j_id not in target_junction_ids:
+                continue
+            if j_id not in junction_centers:
+                junction_centers[j_id] = wp.get_junction().bounding_box.location
+                junction_z_sums[j_id] = 0.0
+                junction_z_counts[j_id] = 0
+            junction_z_sums[j_id] += wp.transform.location.z
+            junction_z_counts[j_id] += 1
+
+        for j_id, center in junction_centers.items():
+            if junction_z_counts[j_id] > 0:
+                junction_centers[j_id] = carla.Location(
+                    x=center.x, y=center.y,
+                    z=junction_z_sums[j_id] / junction_z_counts[j_id])
+
+        missing_ids = set(target_junction_ids) - set(junction_centers)
+        if missing_ids:
+            print(f" 警告：以下目标路口 ID 不在地图中: {sorted(missing_ids)}")
         if not junction_centers:
             print(f" 警告：未能在地图中找到指定的路口 ID，将退回全图生成。")
 
-    # 将人行道点按路口ID分类建档字典
-    sidewalk_wps = [wp for wp in all_wps if wp.lane_type == carla.LaneType.Sidewalk]
-    base_wps = sidewalk_wps if len(sidewalk_wps) > 0 else all_wps
+        # 给了 ego 位置时，只在离 ego 最近的路口附近生成行人，
+        # 否则按五个路口均分，ego 所在的检测区里只剩十几个。
+        if anchor is not None and junction_centers:
+            nearest_id = min(
+                junction_centers,
+                key=lambda j_id: _dist_2d(junction_centers[j_id], anchor))
+            nearest_dist = _dist_2d(junction_centers[nearest_id], anchor)
+            if nearest_dist <= 100.0:
+                print(f" 行人只生成在离 ego {nearest_dist:.1f} m 的路口 "
+                      f"{nearest_id}（原配置 {sorted(junction_centers)}）")
+                junction_centers = {nearest_id: junction_centers[nearest_id]}
 
-    # --- 新增：过滤掉 z 高度不符合要求的点 (考虑 +0.2 后不能大于 2.0) ---
-    base_wps = [wp for wp in base_wps if wp.transform.location.z + 0.2 <= 2.0]
+    # 每个路口收集真正的人行道起点：(carla.Location, 人行道朝向 yaw)
+    # 注意：baidutest2test 的 generate_waypoints 只返回 Driving 车道，
+    # 不能直接按 LaneType.Sidewalk 过滤，需要从 driving 车道向右找 sidewalk 车道。
+    junction_spawn_points = {}
+    valid_junction_ids = []
 
-    junction_wps_dict = {}  # 字典：{ 路口ID : [可用Waypoint列表] }
-    valid_junction_ids = []  # 记录真正有合法生成点的路口ID
+    for j_id, center in junction_centers.items():
+        candidates = []
+        seen = set()
+        seed_lanes = []
+        anchor_mode = anchor is not None
+        search_center = anchor if anchor_mode else center
 
-    if junction_centers:
-        for j_id, center in junction_centers.items():
-            # 筛选只属于当前路口半径内的点
-            wps_in_radius = [wp for wp in base_wps if wp.transform.location.distance(center) <= radius]
+        # anchor 模式要先把路口周边的人行道都收进来再沿链扩展；
+        # 普通模式下 radius 内找不到就扩大到 1.5 倍
+        search_radii = ((max_spawn_dist + 30.0,) if anchor_mode
+                        else (radius, radius * 1.5))
+        for search_radius in search_radii:
+            for wp in all_wps:
+                if wp.is_junction:
+                    continue
+                loc = wp.transform.location
+                if math.hypot(loc.x - search_center.x, loc.y - search_center.y) > search_radius:
+                    continue
+                # 只取与路口同层的点，避免高架/地下人行道
+                if abs(loc.z - center.z) > 2.0:
+                    continue
 
-            # 防错：如果当前路口找不到点，扩大该路口的搜索范围
-            if len(wps_in_radius) == 0:
-                print(f" 路口 {j_id} 在 {radius} 米内无点（或 z 均>2），扩大半径至 {radius * 1.5} 米...")
-                wps_in_radius = [wp for wp in base_wps if wp.transform.location.distance(center) <= radius * 1.5]
+                # driving -> shoulder -> ... -> sidewalk
+                lane = wp.get_right_lane()
+                while lane is not None:
+                    if lane.lane_type == carla.LaneType.Sidewalk:
+                        sl = lane.transform.location
+                        if abs(sl.z - center.z) <= 2.0:
+                            key = (round(sl.x, 1), round(sl.y, 1))
+                            if key not in seen:
+                                seen.add(key)
+                                if anchor_mode:
+                                    # 先记下人行道 waypoint，稍后沿链扩展
+                                    seed_lanes.append(lane)
+                                else:
+                                    candidates.append((
+                                        carla.Location(x=sl.x, y=sl.y, z=sl.z + 0.2),
+                                        lane.transform.rotation.yaw))
+                        break
+                    lane = lane.get_right_lane()
 
-            if len(wps_in_radius) > 0:
-                junction_wps_dict[j_id] = wps_in_radius
-                valid_junction_ids.append(j_id)
-            else:
-                print(f" 路口 {j_id} 附近没有满足条件（含高度限制）的人行道，将被忽略分配。")
+            if anchor_mode:
+                if seed_lanes:
+                    candidates = _expand_sidewalk_candidates(
+                        seed_lanes, anchor, max_spawn_dist, ref_z=center.z)
+                if candidates:
+                    break
+            elif candidates:
+                break
+
+        if candidates:
+            junction_spawn_points[j_id] = candidates
+            valid_junction_ids.append(j_id)
+            if anchor_mode:
+                print(f" 路口 {j_id} 在 ego {max_spawn_dist:.0f} m 内"
+                      f"共 {len(candidates)} 个人行道生成点")
+        else:
+            print(f" 路口 {j_id} 附近没有满足条件的人行道，将被忽略分配。")
 
     # 独立起点与终点生成函数
     def get_spawn_location(rng, target_j_id):
-        """严格在指定的特定路口生成起点，且确保生成高度 z <= 2"""
-        if valid_junction_ids and target_j_id in junction_wps_dict:
-            wp = rng.choice(junction_wps_dict[target_j_id])
+        """在指定路口的人行道上生成起点。"""
+        if target_j_id in junction_spawn_points:
+            loc, _yaw = rng.choice(junction_spawn_points[target_j_id])
             offset_x = rng.uniform(-0.5, 0.5)
             offset_y = rng.uniform(-0.5, 0.5)
-            loc = wp.transform.location
-            return carla.Location(x=loc.x + offset_x, y=loc.y + offset_y, z=loc.z + 0.2)
+            return carla.Location(x=loc.x + offset_x, y=loc.y + offset_y, z=loc.z)
 
-        # 降级：全图随机（最多尝试20次以保证 z <= 2.0）
+        # 降级：navmesh 随机点（baidutest2test 高程 43~63 m，不能再写死 z <= 2）
         for _ in range(20):
             loc = world.get_random_location_from_navigation()
-            if loc and loc.z <= 2.0:
+            if loc is not None:
                 return loc
-
-        # 最终托底：从过滤过高度的 base_wps 中选
-        if base_wps:
-            return rng.choice(base_wps).transform.location + carla.Location(z=0.2)
 
         return None
 
-    def get_destination_location(rng):
-        """全图随机找终点，确保能散开且距离达标"""
+    def get_destination_location(rng, spawn_point=None):
+        """全图随机找终点，确保能散开且距离达标。
+
+        行人在运行时只沿人行道走，终点仅用于距离筛选。anchor 模式下
+        改用固定种子的路网 waypoint，避免 navmesh 的全局随机导致
+        多次运行时生成的轨迹不一致。
+        """
+        if anchor is not None and spawn_point is not None:
+            for _ in range(20):
+                wp = rng.choice(all_wps)
+                loc = wp.transform.location + carla.Location(z=0.2)
+                if _dist_2d(loc, spawn_point) >= min_distance:
+                    return loc
+            return carla.Location(x=spawn_point.x + min_distance,
+                                  y=spawn_point.y, z=spawn_point.z)
         loc = world.get_random_location_from_navigation()
         if loc is not None:
             return loc
-        return rng.choice(base_wps).transform.location + carla.Location(z=0.2)
+        return rng.choice(all_wps).transform.location + carla.Location(z=0.2)
 
     # ------------------------------------
 
@@ -1437,6 +1914,8 @@ def get_or_create_pedestrian_script(
 
     # 打印统计日志
     distribution_stats = {j_id: 0 for j_id in valid_junction_ids}
+    # 同一个路口已经用过的起点，避免行人扎堆生成、互相碰撞。
+    used_spawn_points = {j_id: [] for j_id in valid_junction_ids}
 
     for attempt in range(max_attempts):
         if generated_count >= num_pedestrians:
@@ -1449,11 +1928,14 @@ def get_or_create_pedestrian_script(
             current_j_id = None  # 降级全图
 
         spawn_point = get_spawn_location(local_rng, current_j_id)
-        destination = get_destination_location(local_rng)
+        destination = get_destination_location(local_rng, spawn_point)
 
         if spawn_point is not None and destination is not None:
-            # 二次验证保障机制（防漏网之鱼）
-            if spawn_point.z > 2.0:
+            # 同一个路口的起点之间至少间隔 PEDESTRIAN_SPAWN_MIN_DIST 米
+            if current_j_id is not None and any(
+                    _dist_2d(spawn_point, used_point)
+                    < PEDESTRIAN_SPAWN_MIN_DIST
+                    for used_point in used_spawn_points[current_j_id]):
                 continue
 
             distance = spawn_point.distance(destination)
@@ -1477,64 +1959,212 @@ def get_or_create_pedestrian_script(
                 generated_count += 1
                 if current_j_id is not None:
                     distribution_stats[current_j_id] += 1
+                    used_spawn_points[current_j_id].append(spawn_point)
 
     if generated_count < num_pedestrians:
-        print(f"只找到了 {generated_count} 条大于 {min_distance} 米且符合高度限制的路线。")
+        print(f"只找到了 {generated_count} 条大于 {min_distance} 米的路线。")
 
     with open(filepath, 'w') as f:
         json.dump(raw_script, f, indent=4)
 
-    print(f"轨迹生成完毕！已成功保存 {generated_count} 名行人的轨迹。")
+    print(f"轨迹生成完毕！已成功保存 {generated_count} 名行人的轨迹到 {filepath}。")
     if distribution_stats:
         print(f" 路口均分统计: {distribution_stats}")
 
     return final_script
 
 
+# 行人沿人行道行走的状态：{walker_id: {"sign": ±1, "speed": m/s}}
+# 行人只生成一次，在 sidewalk 尽头自动掉头，不做销毁/补生成。
+_PEDESTRIAN_WALK_STATE = {}
+
+# 行人活动的中心（ego 位置）与允许走远的最大半径。
+# 超过半径就掉头往回走，保证行人始终留在检测区内。
+_PEDESTRIAN_DETECTION_ANCHOR = None
+PEDESTRIAN_WALK_RADIUS = 48.0
+
+
+def get_sidewalk_target_ahead(carla_map, walker, sign, distance=3.0):
+    """取行人在人行道上前方 distance 米处的点，用于纠偏。
+
+    sign=+1 沿车道 next() 方向，sign=-1 沿 previous() 方向。
+    走到人行道尽头（next/previous 为空）时自动掉头并翻转 sign，
+    这样行人不会顺着人行道尽头走进路口或横穿马路。
+    """
+    loc = walker.get_location()
+    wp = carla_map.get_waypoint(loc, project_to_road=True,
+                                lane_type=carla.LaneType.Sidewalk)
+    if wp is None:
+        return None, sign
+    # 高架地图上同一 xy 可能有多层道路，投到别的高程层就不用它纠偏。
+    if abs(wp.transform.location.z - loc.z) > 3.0:
+        return None, sign
+
+    ahead = wp.next(distance) if sign > 0 else wp.previous(distance)
+    if not ahead:
+        sign = -sign
+        ahead = wp.next(distance) if sign > 0 else wp.previous(distance)
+    if not ahead:
+        return None, sign
+    return ahead[0].transform.location, sign
+
+
+def steer_pedestrian(walker, target_location, speed):
+    """让行人朝 target_location 方向走。"""
+    loc = walker.get_location()
+    dx = target_location.x - loc.x
+    dy = target_location.y - loc.y
+    dist = math.hypot(dx, dy)
+    if dist < 1e-3:
+        return
+    walker.apply_control(carla.WalkerControl(
+        direction=carla.Vector3D(x=dx / dist, y=dy / dist, z=0.0),
+        speed=speed))
+
+
+def update_pedestrians(world):
+    """每个 tick 调用一次，让所有行人沿人行道持续纠偏。"""
+    carla_map = world.get_map()
+    active_ids = set()
+    for walker in world.get_actors().filter('walker.pedestrian.*'):
+        active_ids.add(walker.id)
+        state = _PEDESTRIAN_WALK_STATE.get(walker.id)
+        if state is None:
+            continue
+
+        # 走远超过半径就掉头往回走。用一个 returning 标记避免在
+        # 边界上每帧翻转方向来回抖动。
+        if _PEDESTRIAN_DETECTION_ANCHOR is not None:
+            d_anchor = _dist_2d(walker.get_location(),
+                                _PEDESTRIAN_DETECTION_ANCHOR)
+            if not state.get("returning", False):
+                if d_anchor > PEDESTRIAN_WALK_RADIUS:
+                    state["sign"] = -state["sign"]
+                    state["returning"] = True
+            elif d_anchor < PEDESTRIAN_WALK_RADIUS - 8.0:
+                state["returning"] = False
+
+        target_loc, state["sign"] = get_sidewalk_target_ahead(
+            carla_map, walker, state["sign"])
+        if target_loc is not None:
+            steer_pedestrian(walker, target_loc, state["speed"])
+
+    # 清理已经销毁的行人状态
+    for walker_id in list(_PEDESTRIAN_WALK_STATE.keys()):
+        if walker_id not in active_ids:
+            _PEDESTRIAN_WALK_STATE.pop(walker_id, None)
+
+
+def _prepare_pedestrian_spawn_transform(carla_map, script_data):
+    """确保行人生成点落在人行道上，返回可用的 Transform；不可用返回 None。"""
+    spawn_transform = script_data["spawn_point"]
+    spawn_loc = spawn_transform.location
+    sidewalk_wp = carla_map.get_waypoint(
+        spawn_loc, project_to_road=True,
+        lane_type=carla.LaneType.Sidewalk)
+    if sidewalk_wp is None:
+        print(f"[警告] 行人出生点 {spawn_loc} 附近没有可用人行道，跳过")
+        return None
+
+    wp_loc = sidewalk_wp.transform.location
+    # 高架地图上投影可能落到另一层道路，此时保留缓存中的原始高度，
+    # 否则行人会被放到几十米外的桥上或桥下。
+    if abs(wp_loc.z - spawn_loc.z) > 2.0:
+        return spawn_transform
+
+    if (math.hypot(spawn_loc.x - wp_loc.x, spawn_loc.y - wp_loc.y) > 0.8
+            or abs(spawn_loc.z - (wp_loc.z + 0.2)) > 0.5):
+        return carla.Transform(
+            carla.Location(x=wp_loc.x, y=wp_loc.y, z=wp_loc.z + 0.2),
+            sidewalk_wp.transform.rotation)
+    return spawn_transform
+
+
+# 行人生成兜底：部分人行道生成点会被路缘、低矮设施挡住，
+# 抬高一点或沿人行道挪一点再试。顺序固定，多次运行结果一致。
+_PEDESTRIAN_SPAWN_Z_LADDER = (0.0, 0.3, 0.6, 0.9, 1.2)
+_PEDESTRIAN_SPAWN_ALONG_LADDER = (0.0, 1.0, -1.0, 2.0, -2.0)
+
+
+def _spawn_pedestrian_with_fallback(world, blueprint, carla_map,
+                                    spawn_transform):
+    """生成行人，失败时按固定的 z / 沿道偏移阶梯重试。"""
+    loc = spawn_transform.location
+    sidewalk_wp = carla_map.get_waypoint(
+        loc, project_to_road=True, lane_type=carla.LaneType.Sidewalk)
+    yaw = (math.radians(sidewalk_wp.transform.rotation.yaw)
+           if sidewalk_wp is not None else 0.0)
+    for dz in _PEDESTRIAN_SPAWN_Z_LADDER:
+        for along in _PEDESTRIAN_SPAWN_ALONG_LADDER:
+            cand = carla.Location(
+                x=loc.x + along * math.cos(yaw),
+                y=loc.y + along * math.sin(yaw),
+                z=loc.z + dz)
+            actor = world.try_spawn_actor(
+                blueprint, carla.Transform(cand, spawn_transform.rotation))
+            if actor is not None:
+                return actor
+    return None
+
+
 # 生成随机运动行人
-def spawn_autonomous_pedestrians(world, num_pedestrians=40, random_seed=20):
+def spawn_autonomous_pedestrians(world, num_pedestrians=50, random_seed=20,
+                                 target_junction_ids=None, ego_location=None):
+    global _PEDESTRIAN_DETECTION_ANCHOR
     random.seed(random_seed)
     np.random.seed(random_seed)
     pedestrian_list = []
+    _PEDESTRIAN_WALK_STATE.clear()
+    # 给了 ego 位置就在它附近生成，并让行人始终留在检测区内
+    _PEDESTRIAN_DETECTION_ANCHOR = ego_location
 
-    auto_pedestrian_script = get_or_create_pedestrian_script(world, num_pedestrians)
+    auto_pedestrian_script = get_or_create_pedestrian_script(
+        world, num_pedestrians, target_junction_ids=target_junction_ids,
+        anchor=ego_location)
     pedestrian_gen = create_pedestrian_generator(world, seed=2024)
+    carla_map = world.get_map()
+    sign_rng = random.Random(random_seed + 1)
 
-    # 记录成功生成的行人及其对应的脚本数据（起点、终点、速度）
-    spawned_info = []
-
+    skipped = 0
+    failed = 0
     for script_data in auto_pedestrian_script:
-        # 用 next() 获取下一个模型
-        walker_bp = next(pedestrian_gen)
+        spawn_transform = _prepare_pedestrian_spawn_transform(
+            carla_map, script_data)
+        if spawn_transform is None:
+            skipped += 1
+            continue
 
-        walker_actor = world.try_spawn_actor(walker_bp, script_data["spawn_point"])
+        blueprint = next(pedestrian_gen)
+        walker_actor = _spawn_pedestrian_with_fallback(
+            world, blueprint, carla_map, spawn_transform)
         if walker_actor:
             pedestrian_list.append(walker_actor)
-            spawned_info.append((walker_actor, script_data))
-            print(f"Spawned pedestrian: {walker_actor.id}")
+            # 随机选择沿人行道的正/反方向，速度沿用轨迹缓存中的值
+            sign = 1 if sign_rng.random() < 0.5 else -1
+            _PEDESTRIAN_WALK_STATE[walker_actor.id] = {
+                "sign": sign,
+                "speed": script_data["speed"],
+            }
+            print(f"Spawned pedestrian: {walker_actor.id} "
+                  f"(sidewalk, sign={sign})")
+        else:
+            failed += 1
+
+    print(f"行人生成完成：成功 {len(pedestrian_list)} 个，"
+          f"跳过 {skipped} 个，生成失败 {failed} 个，"
+          f"请求 {len(auto_pedestrian_script)} 个")
 
     world.tick()
 
-    # 绕过 NavMesh AI 模块，直接给每个行人施加速度和方向向量
-    for walker_actor, script_data in spawned_info:
-        spawn_loc = script_data["spawn_point"].location
-        dest_loc = script_data["destination"]
-
-        # 计算水平面上的朝向向量
-        dx = dest_loc.x - spawn_loc.x
-        dy = dest_loc.y - spawn_loc.y
-        dist = math.sqrt(dx ** 2 + dy ** 2)
-
-        if dist > 0:
-            # 单位化方向向量（锁定 z=0.0 避免向上或下倾斜）
-            direction = carla.Vector3D(x=dx / dist, y=dy / dist, z=0.0)
-
-            # 设置直行移动控制
-            control = carla.WalkerControl(
-                direction=direction,
-                speed=script_data["speed"]
-            )
-            walker_actor.apply_control(control)
+    # 出生后立即按人行道方向给一次初始控制，后续由主循环持续纠偏
+    for walker_actor in pedestrian_list:
+        state = _PEDESTRIAN_WALK_STATE.get(walker_actor.id)
+        if state is None:
+            continue
+        target_loc, state["sign"] = get_sidewalk_target_ahead(
+            carla_map, walker_actor, state["sign"])
+        if target_loc is not None:
+            steer_pedestrian(walker_actor, target_loc, state["speed"])
 
     return pedestrian_list
 
@@ -1667,14 +2297,6 @@ def _on_v2x_received(event, quantize_scale, town_folder):
                 frame_id = int(frame_id_str)
                 send_time = float(send_time_str)
 
-                # 应用层重传去重：同一帧同一目标只记录一次
-                dedup_key = (x, y, z, l, w, h, yaw)
-                if frame_id not in received_ptd:
-                    received_ptd[frame_id] = set()
-                if dedup_key in received_ptd[frame_id]:
-                    continue  # 重复消息（重传），跳过
-                received_ptd[frame_id].add(dedup_key)
-
                 # 计算当前延迟
                 receive_time = time.time() - extra_time
                 latency_ms = (receive_time - send_time) * 1000
@@ -1703,14 +2325,6 @@ def _on_v2x_received(event, quantize_scale, town_folder):
                 frame_id_str, junc, camera_id, final_type, send_time_str, x, y, w, h, number, data_type = text_payload.split(',')
                 frame_id = int(frame_id_str)
                 send_time = float(send_time_str)
-
-                # 应用层重传去重
-                dedup_key = (camera_id, final_type, x, y, w, h, number)
-                if frame_id not in received_img:
-                    received_img[frame_id] = set()
-                if dedup_key in received_img[frame_id]:
-                    continue
-                received_img[frame_id].add(dedup_key)
 
                 # 计算当前延迟
                 receive_time = time.time() - extra_time
@@ -1742,26 +2356,41 @@ def _on_v2x_received(event, quantize_scale, town_folder):
 
 
 def destroy_actor(lidar, camera_dict, vehicles, sensor_queue, pedestrians):
+    """销毁本脚本创建的所有 actor。
+
+    任何一步失败都不能中断后续清理；参数允许为 None/空，
+    这样异常退出时也能在 finally 里安全调用。
+    """
     if lidar is not None:
-        lidar.stop()  # 确保停止传感器线程
-        lidar.destroy()  # 销毁雷达传感器
+        try:
+            lidar.stop()  # 确保停止传感器线程
+            lidar.destroy()  # 销毁雷达传感器
+        except RuntimeError:
+            pass
 
     # 同样处理相机传感器
-    for camera_traffic_id, camera in camera_dict.items():
+    for camera in (camera_dict or {}).values():
         if camera is not None:
-            camera.stop()  # 停止相机传感器
-            camera.destroy()  # 销毁相机传感器
+            try:
+                camera.stop()  # 停止相机传感器
+                camera.destroy()  # 销毁相机传感器
+            except RuntimeError:
+                pass
 
-    for vehicle in vehicles:
-        vehicle.destroy()
+    for actor in list(vehicles or []) + list(pedestrians or []):
+        try:
+            if actor.is_alive:
+                actor.destroy()
+        except RuntimeError:
+            pass
 
-    for pedestrian in pedestrians:
-        pedestrian.destroy()
     # 清空队列
-    while not sensor_queue.empty():
-        sensor_queue.get()
-    # 删除队列引用
-    del sensor_queue
+    if sensor_queue is not None:
+        while not sensor_queue.empty():
+            try:
+                sensor_queue.get_nowait()
+            except queue.Empty:
+                break
 
 
 # python用法
@@ -1840,61 +2469,34 @@ def recognize_vehicle_class(vehicle):
 #         print(f"错误信息：\n{e.stderr}")
 
 
-def run_shell_script(file_num=None):
+def run_shell_script():
+    # 定义脚本的绝对路径
+    script_path = "/home/yons/object_detection.sh"
     # 定义工作目录
-    work_dir = os.path.dirname(os.path.abspath(__file__))
-    # 定义脚本路径
-    script_path = os.path.join(work_dir, "object_detection.sh")
+    work_dir = "/mnt/mydrive/traffic_twin/waypoint_control/multi_obj_track"
 
-    # 日志目录：每帧一个日志文件，便于定位缺 ptd 的帧到底报了什么错
-    log_dir = os.path.join(work_dir, "detection_logs")
-    os.makedirs(log_dir, exist_ok=True)
-    tag = file_num if file_num is not None else "unknown"
-    log_path = os.path.join(log_dir, f"detect_frame_{tag}.log")
-
-    print(f"开始执行检测流程... 帧 {tag}")
+    print("开始执行检测流程...")
 
     # 记录开始时间 (高精度)
     start_time = time.time()
 
-    with open(log_path, 'w') as logf:
-        logf.write(f"===== 帧 {tag} 检测开始 =====\n")
-        logf.flush()
-        try:
-            subprocess.run(
-                ["bash", script_path],
-                cwd=work_dir,
-                stdout=logf,
-                stderr=subprocess.STDOUT,
-                check=True
-            )
-            logf.write(f"\n===== 帧 {tag} 检测结束 (正常) =====\n")
+    try:
+        subprocess.run(
+            ["bash", script_path],
+            cwd=work_dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True
+        )
 
-        except subprocess.CalledProcessError as e:
-            logf.write(f"\n===== 帧 {tag} 检测失败 (exit code {e.returncode}) =====\n")
-            print(f"  帧 {tag} 脚本执行失败！详见 {log_path}")
-            return -1
+        # 记录结束时间并计算耗时
+        end_time = time.time()
+        duration = end_time - start_time
+        return duration
 
-    # 记录结束时间并计算耗时
-    end_time = time.time()
-    duration = end_time - start_time
-    return duration
-
-
-def wait_for_detection(file_num, timeout=15.0):
-    """轮询常驻检测服务写出的 done 标记，直到当前帧检测完成"""
-    done_file = "/home/yons/traffic_twin/waypoint_control/multi_obj_track/OpenPCDet/detection_done.txt"
-    start = time.time()
-    while time.time() - start < timeout:
-        try:
-            with open(done_file) as f:
-                if f.read().strip() == str(file_num):
-                    return True
-        except (FileNotFoundError, OSError):
-            pass
-        time.sleep(0.005)
-    print(f"[警告] 帧 {file_num} 检测超时（{timeout}s），继续。")
-    return False
+    except subprocess.CalledProcessError:
+        print(" 脚本执行失败！")
+        return -1
 
 
 def init_resnet50_extractor():
@@ -1920,56 +2522,6 @@ def init_resnet50_extractor():
     ])
 
     return resnet50, preprocess, device
-
-
-def backfill_v2x_latency_logs(town_folder, total_frames):
-    base = os.path.join(town_folder, "v2x_latency_logs")
-    os.makedirs(base, exist_ok=True)
-    now = time.time() - extra_time
-    backfilled = 0
-    for i in range(total_frames):
-        f = os.path.join(base, "frame_%06d.txt" % i)
-        # 已存在且有内容则跳过
-        if os.path.exists(f) and os.path.getsize(f) > 0:
-            continue
-        key = "%06d" % i
-        if key not in ptd_sent_record:
-            continue
-        send_time, junc, target_list = ptd_sent_record[key]
-        with open(f, "w", encoding="utf-8") as fp:
-            if target_list:
-                latency_ms = (now - send_time) * 1000
-                for box in target_list:
-                    x, y, z, l, w, h, yaw = [format_8_chars(v) for v in box]
-                    fp.write(
-                        "路口号: %s, x: %s, y: %s, z: %s, l: %s, w: %s, h: %s, yaw: %s, "
-                        "发送时间: %.4f, 接收时间: %.4f, 延迟(ms): %.2f, 数据类型: ptd\n"
-                        % (junc, x, y, z, l, w, h, yaw, send_time, now, latency_ms)
-                    )
-            else:
-                fp.write(
-                    "路口号: %s, 发送时间: %.4f, 接收时间: %.4f, 延迟(ms): 0.00, "
-                    "数据类型: ptd(无目标)\n"
-                    % (junc, send_time, now)
-                )
-        backfilled += 1
-    print("v2x_latency_logs 兜底补写 %d 帧（共 %d 帧）" % (backfilled, total_frames))
-
-
-def fill_missing_frame_files(town_folder, total_frames):
-    """补齐 v2x_logs 缺失帧：无目标或丢包导致整帧缺失时，写一个空文件占位，
-    保证 v2x_logs 一帧都不缺。
-    """
-    base = os.path.join(town_folder, "v2x_logs")
-    os.makedirs(base, exist_ok=True)
-    missing = 0
-    for i in range(total_frames):
-        f = os.path.join(base, "frame_%06d.txt" % i)
-        if not os.path.exists(f):
-            with open(f, "w", encoding="utf-8") as fp:
-                fp.write("")
-            missing += 1
-    print("补齐 v2x_logs 缺失帧：补写了 %d 个空文件（共 %d 帧）" % (missing, total_frames))
 
 
 # 主函数
@@ -2045,6 +2597,8 @@ def main():
 
     # 创建交通管理器
     tm = client.get_trafficmanager(8000)
+    # 固定 TM 的随机决策序列，同一地图多次运行的交通流行为一致（场景级可复现）
+    tm.set_random_device_seed(20)
     tm.set_synchronous_mode(True)
     addtion_param = {
         'channels': '128',
@@ -2073,7 +2627,12 @@ def main():
     )
     p.start()
 
-    detection_proc = None
+    # 初始化为空：无论 try 内哪一步抛异常，finally 都能安全清理
+    lidar = None
+    camera_dict = {}
+    sensor_queue = None
+    vehicles = []
+    pedestrians = []
 
     try:
         # 设置随机种子
@@ -2081,18 +2640,24 @@ def main():
         intersection_config = town_configurations[args.town][args.intersection]
         ego_transform = intersection_config.ego_vehicle_position
         camera_loc = intersection_config.camera_positions
-        # 定义 5 个路口 ID
-        target_junction_weights = {
-            1554: 0.3,
-            398: 0.2,
-            576: 0.2,
-            626: 0.1,
-            510: 0.2
-        }
-        # 先生成自动驾驶车辆
-        vehicles = spawn_autonomous_vehicles(world, tm, target_junction_weights, num_vehicles=args.number_of_vehicles, random_seed=random_seed)
-        # 生成随机运动行人
-        pedestrians = spawn_autonomous_pedestrians(world, num_pedestrians=40, random_seed=20)
+        # 目标路口按当前地图从 config.py 读取：
+        # HutbCarlaCity 与 baidutest2test 的路口 ID 和比例不同。
+        junction_cfg = get_junction_config(world.get_map().name)
+        target_junction_weights = junction_cfg["vehicle_weights"]
+        pedestrian_junctions = junction_cfg["pedestrian_junctions"]
+        print(f"当前地图目标路口: 车辆权重 {target_junction_weights}，行人路口 {pedestrian_junctions}")
+        # 先生成固定路线的自动驾驶车辆（全程不销毁/补生成）
+        vehicles = spawn_autonomous_vehicles(
+            world, tm, target_junction_weights,
+            num_vehicles=args.number_of_vehicles,
+            random_seed=random_seed,
+            ego_location=ego_transform.location)
+        # 生成随机运动行人：只在 ego 所在检测区附近的人行道上生成，
+        # 一个路口 10 个左右，检测区内不会太拥挤
+        pedestrians = spawn_autonomous_pedestrians(
+            world, num_pedestrians=10, random_seed=20,
+            target_junction_ids=pedestrian_junctions,
+            ego_location=ego_transform.location)
         # 启动行人碰撞
         for pedestrian in pedestrians:
             if "walker.pedestrian." in pedestrian.type_id:
@@ -2115,7 +2680,10 @@ def main():
         town_folder = create_town_folder(args.town)
         junc = rename_intersection(args.intersection)
         # 等待车辆落地开始行驶后再开始收集数据集
-        for _ in range(DROP_BUFFER_TIME):
+        for drop_idx in range(DROP_BUFFER_TIME):
+            if drop_idx % PEDESTRIAN_STEER_INTERVAL == 0:
+                update_pedestrians(world)
+            update_route_vehicles(tm, vehicles)
             world.tick()
             time.sleep(0.05)
         sensor_queue = Queue()
@@ -2125,31 +2693,6 @@ def main():
         sensors = spawn_v2x_sensors(world, lidar_transform, z_height=2.62)
         # 生成并启动V2X数据收集端
         receiver = spawn_v2x_receiver(world, quantize_scale, town_folder)
-        # 启动常驻检测服务（openpcdet 环境，模型只加载一次，替代每帧 subprocess）
-        openpcdet_root = "/home/yons/traffic_twin/waypoint_control/multi_obj_track/OpenPCDet"
-        ready_file = os.path.join(openpcdet_root, "detection_ready.txt")
-        for _f in ("detection_request.txt", "detection_done.txt", "detection_ready.txt"):
-            _p = os.path.join(openpcdet_root, _f)
-            if os.path.exists(_p):
-                os.remove(_p)
-        detection_proc = subprocess.Popen(
-            ["/home/yons/anaconda3/envs/openpcdet/bin/python", "detection_server.py"],
-            cwd=os.path.join(openpcdet_root, "tools"),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        # 等待检测服务加载完模型（最多 120 秒）
-        ready = False
-        for _ in range(1200):
-            if os.path.exists(ready_file):
-                ready = True
-                break
-            if detection_proc.poll() is not None:
-                break
-            time.sleep(0.1)
-        if ready:
-            print("检测服务已就绪")
-        else:
-            print(f"[警告] 检测服务未在 120s 内就绪，退出码: {detection_proc.poll()}")
         # 定义保存数据的唯一总文件夹
         BASE_SAVE_DIR = f"{town_folder}/v2x_latency_logs"
         # 在程序启动时，确保总文件夹存在（如果不存在则创建）
@@ -2165,6 +2708,9 @@ def main():
         # 设置变量
         num = 0
         for _ in range(DATA_MUN):
+            if folder_index % PEDESTRIAN_STEER_INTERVAL == 0:
+                update_pedestrians(world)
+            update_route_vehicles(tm, vehicles)
             world.tick()
             system_uptime_start = time.time() - extra_time
             num += 1
@@ -2208,10 +2754,6 @@ def main():
             print(system_uptime)
             # all_system_uptime.append(system_uptime)
 
-
-        # 补写缺失帧
-        backfill_v2x_latency_logs(town_folder, DATA_MUN)
-        fill_missing_frame_files(town_folder, DATA_MUN)
 
         # 保存车辆数据
         folder_name = f"{town_folder}/{junc}/vehicle_data"
@@ -2387,20 +2929,18 @@ def main():
                          long_field_names=True)  # 确保MATLAB兼容性
 
 
-        destroy_actor(lidar, camera_dict, vehicles, sensor_queue, pedestrians)
-
         # 结束子进程
         input_queue.put(None)
         p.join()
     except Exception as e:
         print(f"Error occurred during execution: {e}")
     finally:
-        if detection_proc is not None:
-            try:
-                detection_proc.terminate()
-                detection_proc.wait(timeout=5)
-            except Exception:
-                pass
+        # 无论是正常结束、异常还是 Ctrl+C，都销毁本脚本创建的 actor，
+        # 避免残留车辆/行人影响下一次运行的场景
+        destroy_actor(lidar, camera_dict, vehicles, sensor_queue, pedestrians)
+        if p.is_alive():
+            p.terminate()
+            p.join(timeout=5)
         settings.synchronous_mode = False
         world.apply_settings(settings)
 
