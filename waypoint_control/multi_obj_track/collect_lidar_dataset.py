@@ -339,7 +339,7 @@ def save_radar_data(radar_data, world, location, lidar_to_world_inv, lidar_yaw, 
 
 def setup_sensors(world, addtion_param, transform, lidar_to_world_inv, data_struct_list):
     lidar = None
-    location = carla.Location(x=-46, y=21, z=1)
+    location = carla.Location(x=82, y=48, z=1)
     lidar_yaw = transform.rotation.yaw
     # 配置LiDAR传感器
     lidar_bp = world.get_blueprint_library().find('sensor.lidar.ray_cast')
@@ -640,7 +640,7 @@ def main():
     # 连接到Carla服务器
     client = carla.Client('localhost', 2000)
     client.set_timeout(10.0)
-    map_name = 'HutbCarlaCity'
+    map_name = 'baidutest2test'
     world = client.load_world(map_name)
 
     # 仿真设置
@@ -666,15 +666,24 @@ def main():
         # 设置随机种子
         random_seed = 20
         # 静止 ego_vehicle 的位置
-        ego_transform = carla.Transform(carla.Location(x=-46, y=21, z=1), carla.Rotation(pitch=0, yaw=90, roll=0))
+        ego_transform = carla.Transform(carla.Location(x=82, y=48, z=1), carla.Rotation(pitch=0, yaw=90, roll=0))
         # 定义 5 个路口 ID
-        target_junction_weights = {
-            2121: 0.3,
-            398: 0.1,
-            576: 0.3,
-            626: 0.1,
-            510: 0.2
-        }
+        if map_name in ["HutbCarlaCity"]:
+            target_junction_weights = {
+                2121: 0.3,
+                398: 0.1,
+                576: 0.3,
+                626: 0.1,
+                510: 0.2
+            }
+        else:
+            target_junction_weights = {
+                353: 0.2,
+                88: 0.2,
+                134: 0.2,
+                899: 0.2,
+                3893: 0.2
+            }
         if map_name in ["Town01", "Town10HD_Opt"]:
             # 生成自动驾驶车辆
             vehicles = spawn_autonomous_vehicles(world, tm, num_vehicles=50, random_seed=random_seed)
@@ -691,7 +700,7 @@ def main():
                 pedestrian.set_collisions(True)
                 pedestrian.set_simulate_physics(True)
         # 设置理想化的雷达位置
-        lidar_transform = carla.Transform(carla.Location(x=-46, y=21, z=1.8), carla.Rotation(pitch=0, yaw=90, roll=0))
+        lidar_transform = carla.Transform(carla.Location(x=82, y=48, z=1.8), carla.Rotation(pitch=0, yaw=90, roll=0))
         # 获取雷达到世界的变换矩阵（4x4矩阵）
         lidar_to_world = np.array(lidar_transform.get_matrix())
         lidar_to_world_inv = np.linalg.inv(lidar_to_world)

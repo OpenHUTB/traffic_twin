@@ -401,7 +401,7 @@ def main():
         metavar='TOWN',
         default='Town10HD_Opt',
         choices=town_configurations.keys(),  # 限制用户只能输入已定义的城镇名
-        help='Name of the town to use (e.g., Town01, Town10HD_Opt)'
+        help='Name of the town to use (e.g., Town01, Town10HD_Opt, HutbCarlaCity, baidutest2test)'
     )
     args = argparser.parse_args()
     np.random.seed(42)
