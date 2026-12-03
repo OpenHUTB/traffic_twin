@@ -29,6 +29,51 @@ function multiObjectTracking(junc, initTime, runFrameNum)
     % 获取当前路口的配置参数
     vehicleparams = getvehicleTrackerConfig(mapName, juncName);
     personparams = getpersonTrackerConfig(mapName, juncName);
+
+    % 路口编号与坐标变换矩阵：出口事件保存为 CARLA 世界坐标，
+    % 供 trajectory_prediction 的走廊投影直接使用
+    config;
+    global dataset;
+    townConfigName = mapName;
+    if strcmp(mapName, 'Town10HD_Opt')
+        townConfigName = 'Town10';   % 数据目录名与 config.m 中的键不同
+    end
+    juncNum = str2double(regexp(juncName, '\d+', 'match', 'once'));
+    juncField = sprintf('intersection_%d', juncNum);
+    if isfield(dataset, townConfigName) && ...
+            isfield(dataset.(townConfigName), juncField)
+        transMatrix = dataset.(townConfigName).(juncField).TransformationMatrix;
+    else
+        transMatrix = eye(4);
+        warning('未找到 %s/%s 的 TransformationMatrix，出口事件保留原始坐标', ...
+            townConfigName, juncField);
+    end
+
+    % 出口检测范围：从历史数据标定的 effective_ranges.json 读取，
+    % 避免用当前数据段的未来轨迹估计 R_eff。
+    exitRangeRatio = 0.90;      % 超过 ratio * R_eff 算离开
+    vehicleRange = 40.0;        % 历史标定缺失时的默认值
+    personRange = 45.0;
+    effectiveRangeFile = fullfile(currentPath, 'trajectory_prediction', ...
+        'maps', townConfigName, 'effective_ranges.json');
+    if isfile(effectiveRangeFile)
+        effRanges = jsondecode(fileread(effectiveRangeFile));
+        juncKey = sprintf('junc%d', juncNum);
+        if isfield(effRanges, juncKey)
+            if isfield(effRanges.(juncKey), 'vehicle')
+                vehicleRange = effRanges.(juncKey).vehicle;
+            end
+            if isfield(effRanges.(juncKey), 'person')
+                personRange = effRanges.(juncKey).person;
+            end
+        else
+            warning('有效检测范围缺少路口 %d，使用默认值（车辆 %.1f m，行人 %.1f m）', ...
+                juncNum, vehicleRange, personRange);
+        end
+    else
+        warning('未找到 %s，使用默认有效检测范围（车辆 %.1f m，行人 %.1f m）', ...
+            effectiveRangeFile, vehicleRange, personRange);
+    end
      
     vehicletracker = trackerJPDA( ...
         TrackLogic="Integrated", ...
@@ -495,54 +540,60 @@ function multiObjectTracking(junc, initTime, runFrameNum)
     end
 
 
-    %% 后处理：为每条轨迹生成单一的中位数特征向量
+    %% 后处理：为每条轨迹生成单一的代表特征
+    % 只取轨迹末端最近 featureWindowFrames 帧（20 Hz 下 30 帧 = 1.5 s）。
+    % 这样代表特征只依赖轨迹结束前的观测，符合伪在线原则；整条轨迹的
+    % 中位数会把很早期的外观也算进来，且在线使用时无法获得。
+    featureWindowFrames = 30;
     for t = 1:numel(vehicleTracks)
         catVals = string(vehicleTracks(t).Categories);
-        validCat = catVals(catVals ~= "Unknown");       
+        validCat = catVals(catVals ~= "Unknown");
         if isempty(validCat)
-            representativeCat = "vehicle";               
+            representativeCat = "vehicle";
         else
-            representativeCat = string(mode(categorical(validCat)));    
+            representativeCat = string(mode(categorical(validCat)));
         end
         vehicleTracks(t).Categories = representativeCat;   % 覆盖为标量
 
-        featMat = vehicleTracks(t).Features;          
-        % 剔除全是 NaN 的行
-        validRows = ~all(isnan(featMat), 2);
-        if sum(validRows) == 0
-            % 如果该轨迹没有任何有效特征，设为空
+        featMat = vehicleTracks(t).Features;
+        if isempty(featMat)
             vehicleTracks(t).RepresentativeFeature = [];
             continue;
         end
-        validFeats = featMat(validRows, :);       % 只保留有效帧的特征
-        % 计算每个维度的中位数
-        representativeFeat = median(validFeats, 1, 'omitnan');
-        % 保存为代表特征
-        vehicleTracks(t).RepresentativeFeature = representativeFeat;
+        k = min(size(featMat, 1), featureWindowFrames);
+        recentFeats = featMat(end-k+1:end, :);
+        validRows = ~all(isnan(recentFeats), 2);
+        if sum(validRows) == 0
+            vehicleTracks(t).RepresentativeFeature = [];
+            continue;
+        end
+        vehicleTracks(t).RepresentativeFeature = ...
+            median(recentFeats(validRows, :), 1, 'omitnan');
     end
     for t = 1:numel(personTracks)
         catVals = string(personTracks(t).Categories);
-        validCat = catVals(catVals ~= "Unknown");       
+        validCat = catVals(catVals ~= "Unknown");
         if isempty(validCat)
-            representativeCat = "person";               
+            representativeCat = "person";
         else
-            representativeCat = string(mode(categorical(validCat)));    
+            representativeCat = string(mode(categorical(validCat)));
         end
         personTracks(t).Categories = representativeCat;   % 覆盖为标量
 
-        featMat = personTracks(t).Features;          
-        % 剔除全是 NaN 的行
-        validRows = ~all(isnan(featMat), 2);
-        if sum(validRows) == 0
-            % 如果该轨迹没有任何有效特征，设为空
+        featMat = personTracks(t).Features;
+        if isempty(featMat)
             personTracks(t).RepresentativeFeature = [];
             continue;
         end
-        validFeats = featMat(validRows, :);       % 只保留有效帧的特征
-        % 计算每个维度的中位数
-        representativeFeat = median(validFeats, 1, 'omitnan');
-        % 保存为代表特征
-        personTracks(t).RepresentativeFeature = representativeFeat;
+        k = min(size(featMat, 1), featureWindowFrames);
+        recentFeats = featMat(end-k+1:end, :);
+        validRows = ~all(isnan(recentFeats), 2);
+        if sum(validRows) == 0
+            personTracks(t).RepresentativeFeature = [];
+            continue;
+        end
+        personTracks(t).RepresentativeFeature = ...
+            median(recentFeats(validRows, :), 1, 'omitnan');
     end
     
     %% 保存全部轨迹，用做计算指标
@@ -563,27 +614,35 @@ function multiObjectTracking(junc, initTime, runFrameNum)
     personEvalPath = fullfile(allTracksFolderPath, personEvalFile);
     save(personEvalPath, 'personevaluationTracks');
     
-    %% 保存部分较完整的轨迹，用作轨迹复现
-    % 过滤掉数量少于15的轨迹
-    if ~isempty(vehicleTracks)
-        vehicleTracks = vehicleTracks(cellfun(@(x) size(x, 1) >= 15, {vehicleTracks.Positions}));
-    end
-    if ~isempty(personTracks)
-        personTracks = personTracks(cellfun(@(x) size(x, 1) >= 15, {personTracks.Positions}));
-    end
-    
+    %% 保存全部轨迹
+    % 不做长度过滤：用整条轨迹长度筛选属于离线预处理，
+    % 可能把真实的短出口轨迹漏掉。是否可用交给下游按时间/质量判断。
+
+    % ===== 出口事件：最后位置到达有效检测范围边界 =====
+    vehicleExitEvents = buildExitEvents(vehicleTracks, vehicleRange, exitRangeRatio, ...
+        transMatrix, juncNum, "vehicle");
+    personExitEvents = buildExitEvents(personTracks, personRange, exitRangeRatio, ...
+        transMatrix, juncNum, "person");
+    disp([' 有效检测范围: 车辆 ', num2str(vehicleRange, '%.1f'), ...
+          ' m, 行人 ', num2str(personRange, '%.1f'), ' m']);
+
     % 轨迹目录
     tracksDirectory = fullfile(dataPath, "tracks");
     if ~exist(tracksDirectory, 'dir')
         mkdir(tracksDirectory);
     end
-    % 保存过滤后的车辆轨迹
+    % 保存全部车辆轨迹
     vehicleTrackPath = fullfile(tracksDirectory, 'trackedVehicleData.mat');
     save(vehicleTrackPath, 'vehicleTracks');
-    % 保存过滤后的行人轨迹
+    % 保存全部行人轨迹
     personTrackPath = fullfile(tracksDirectory, 'trackedPersonData.mat');
     save(personTrackPath, 'personTracks');
+
+    % 保存离开路口的出口事件（trajectory_prediction 的输入）
+    exitEventPath = fullfile(tracksDirectory, 'exitEvents.mat');
+    save(exitEventPath, 'vehicleExitEvents', 'personExitEvents');
     disp([' 轨迹提取完毕！数据已保存到 ', tracksDirectory]);
+    disp([' 出口事件已保存到 ', exitEventPath]);
 
 end
 
@@ -651,4 +710,88 @@ end
 function [azFov, elFov] = computeFieldOfView(focalLength, imageSize)
     azFov = 2 * atan(imageSize(2) / (2 * focalLength(1)));
     elFov = 2 * atan(imageSize(1) / (2 * focalLength(2)));
+end
+
+function acc = estimateAcceleration(positions, timestamps)
+    % 用最后 5 个点做二次最小二乘，估计出口时刻的加速度。
+    % 控制器（CT-EKF）状态里没有加速度，有限差分比单帧差分稳。
+    k = min(size(positions, 1), 5);
+    if k < 3
+        acc = zeros(1, 3);
+        return;
+    end
+    t = timestamps(end-k+1:end) - timestamps(end-k+1);
+    p = positions(end-k+1:end, :);
+    A = [ones(k, 1), t, 0.5 * t.^2];
+    coeff = A \ p;
+    acc = coeff(3, :)';
+    acc = acc(:)';
+end
+
+function events = buildExitEvents(tracks, effectiveRange, rangeRatio, ...
+        transMatrix, juncNum, defaultCategory)
+    % 最后位置超过 ratio * R_eff，认为目标已离开雷达有效检测范围。
+    events = struct('TrackID', {}, 'ExitTime', {}, 'Position', {}, ...
+        'Velocity', {}, 'Acceleration', {}, 'Feature', {}, 'Category', {}, ...
+        'Junction', {}, 'DistanceFromJunction', {}, 'EffectiveRange', {});
+    if isempty(tracks) || isempty(effectiveRange) || ~isfinite(effectiveRange)
+        return;
+    end
+    threshold = rangeRatio * effectiveRange;
+
+    for t = 1:numel(tracks)
+        positions = tracks(t).Positions;
+        timestamps = tracks(t).Timestamps;
+        if size(positions, 1) < 2
+            continue;
+        end
+        distFromJunction = norm(positions(end, 1:2));
+        if distFromJunction < threshold
+            continue;
+        end
+
+        kEnd = max(1, size(positions, 1) - 4);
+        dtEnd = timestamps(end) - timestamps(kEnd);
+        if dtEnd > 0
+            vel = (positions(end, :) - positions(kEnd, :)) / dtEnd;
+        else
+            vel = zeros(1, 3);
+        end
+        acc = estimateAcceleration(positions, timestamps);
+
+        feat = [];
+        if isfield(tracks(t), 'RepresentativeFeature') && ...
+                ~isempty(tracks(t).RepresentativeFeature)
+            feat = tracks(t).RepresentativeFeature;
+        elseif isfield(tracks(t), 'Features') && ~isempty(tracks(t).Features)
+            featMat = tracks(t).Features;
+            valid = ~all(isnan(featMat), 2);
+            if any(valid)
+                feat = median(featMat(valid, :), 1, 'omitnan');
+            end
+        end
+        if isfield(tracks(t), 'Categories') && ~isempty(tracks(t).Categories)
+            cat = string(tracks(t).Categories);
+            cat = cat(1);
+        else
+            cat = defaultCategory;
+        end
+
+        % 雷达坐标 -> CARLA 世界坐标
+        posWorld = (transMatrix * [positions(end, :)'; 1])';
+        velWorld = (transMatrix(1:3, 1:3) * vel')';
+        accWorld = (transMatrix(1:3, 1:3) * acc')';
+
+        events(end+1) = struct( ...
+            'TrackID', tracks(t).TrackID, ...
+            'ExitTime', timestamps(end), ...
+            'Position', posWorld(1:3), ...
+            'Velocity', velWorld(1:3), ...
+            'Acceleration', accWorld(1:3), ...
+            'Feature', feat, ...
+            'Category', cat, ...
+            'Junction', juncNum, ...
+            'DistanceFromJunction', distFromJunction, ...
+            'EffectiveRange', effectiveRange);
+    end
 end

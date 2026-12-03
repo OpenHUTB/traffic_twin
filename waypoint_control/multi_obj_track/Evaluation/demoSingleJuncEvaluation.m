@@ -84,11 +84,8 @@ function demoSingleJuncEvaluation(junc, juncNum)
     persontracksData = load(persontracksDataPath);
     persontracksData = persontracksData.personevaluationTracks;
 
-    % 仅保留落在有效真值时间范围内的轨迹（真值记录结束后仍产生的轨迹视为超出评估范围）
-    validVehicleTimes = unique([truthsStructured_data_vehicle.Time]);
-    vehicletracksData = vehicletracksData(ismembertol([vehicletracksData.Time], validVehicleTimes));
-    validPersonTimes = unique([truthsStructured_data_person.Time]);
-    persontracksData = persontracksData(ismembertol([persontracksData.Time], validPersonTimes));
+    % 不做真值时间范围过滤：跟踪轨迹超出真值最后出现时刻的部分
+    % 也要参与评价，计为虚检；见 evaluateCLEARMOT 与 evaluateHOTA。
 
     for i = 1:numel(vehicletracksData)
         vehicletracksData(i).Position(3) = 0;
@@ -98,18 +95,21 @@ function demoSingleJuncEvaluation(junc, juncNum)
     end
     
     
-    % 使用欧几里得距离评估 CLEAR MOT 指标
-    metric = trackCLEARMetrics(SimilarityMethod="Euclidean",EuclideanScale=2);
+    % 在真值与跟踪时间戳并集上评估 CLEAR MOT 指标
     % 真值为空时跳过对应指标（例如 Town05 不生成车辆，没有车辆真值）
     if isempty(truthsStructured_data_vehicle)
         vehiclemetricTable = table();
     else
-        vehiclemetricTable = evaluate(metric,vehicletracksData,truthsStructured_data_vehicle);
+        vehiclemetricTable = evaluateCLEARMOT( ...
+            vehicletracksData, truthsStructured_data_vehicle, ...
+            'DistanceScale', 2, 'SimilarityThreshold', 0.5);
     end
     if isempty(truthsStructured_data_person)
         personmetricTable = table();
     else
-        personmetricTable = evaluate(metric,persontracksData,truthsStructured_data_person);
+        personmetricTable = evaluateCLEARMOT( ...
+            persontracksData, truthsStructured_data_person, ...
+            'DistanceScale', 2, 'SimilarityThreshold', 0.5);
     end
 
     % 计算 HOTA 指标（检测精度 + 关联精度 + 定位精度的综合）
