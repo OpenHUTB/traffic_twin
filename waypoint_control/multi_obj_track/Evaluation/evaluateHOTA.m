@@ -42,7 +42,9 @@ function hotaTable = evaluateHOTA(tracks, truths, varargin)
 
     truthTimes = [truths.Time];
     trackTimes = [tracks.Time];
-    timesteps = unique(truthTimes);
+    % 时间步取真值与跟踪时间戳的并集：
+    % 跟踪超出真值最后出现时刻的部分也要评价，计为虚检。
+    timesteps = unique([truthTimes, trackTimes]);
 
     % 提取平面位置（只取 x、y，忽略 z）。
     % 注意：Position 可能是行向量 [x y z] 或列向量 [x; y; z]，

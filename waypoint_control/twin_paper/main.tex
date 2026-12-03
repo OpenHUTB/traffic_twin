@@ -143,39 +143,46 @@
 
 \section{Introduction}\label{sec1}
 
-A digital twin is a technology that takes a physical entity as its object, uses sensor data to construct a virtual model that corresponds to the entity in real time in terms of geometry, state, and behavior, and maintains synchronization between the physical and virtual worlds through bidirectional data flow.
-Its core lies in the synergy of three elements: physical entities, virtual models, and real-time data connectivity. Physical entities provide real-world states, virtual models embody geometric, physical, and behavioral rules, and data connectivity ensures that virtual models are continuously updated as physical entities change.
-This concept was first proposed by Grieves in the early 21st century in the context of product lifecycle management, and was initially used for end-to-end virtual mapping of manufacturing processes \cite{grieves2017digital}.
-Since then, with advances in sensing, communication, and computing technologies, digital twins have gradually expanded from manufacturing to aerospace, power, and urban management, and are regarded as one of the key technologies supporting Industry 4.0 and the construction of smart cities.
-In urban traffic scenarios, digital twins map point clouds, images, and object states collected at intersections into a virtual environment, enabling virtual traffic flows to evolve synchronously with real traffic.
-Congestion, accidents, and emissions caused by urbanization and motorization have placed higher demands on real-time perception and fine-grained management of the road network. However, traffic management and signal optimization have long been constrained by localized and delayed detection information, making it difficult to grasp the real-time operating state of the entire road network.
-At the same time, the perception, planning, and control algorithms of autonomous driving systems rely on repeated validation in a large number of long-tail scenarios. Real-vehicle testing is costly and risky, while pure simulation cannot guarantee consistency with real traffic.
-Digital twins can reproduce real traffic in a virtual environment at low cost, allowing managers to observe, simulate, and control the road network without disrupting real traffic, and providing controllable and repeatable conditions for algorithm training and safety assessment.
+The value of a traffic digital twin lies not in drawing intersections into a virtual environment, but in whether the virtual traffic flow can evolve online with real data.
+Here, ``online'' specifically means online under a time-causal constraint: at any time $t$, the virtual state output by the system can only be computed from sensor data with timestamps no later than $t$, the static map, and fixed model parameters, and must not use data after $t$.
+When new data arrive, only outputs after $t$ may be updated, and already emitted history must not be rewritten.
+This constraint is independent of hard real-time.
+The system may replay data offline by timestamp, but as long as every inference step uses no future data, causality is preserved.
+Conversely, even at a high frame rate, using future frames for interpolation or global optimization does not make a genuinely online twin.
+Multi-intersection, multi-sensor traffic scenes are a suitable testbed for this property.
+Observations are dense inside intersections, but blind regions without sensor coverage exist between adjacent intersections, where any ``collect first, process later'' assumption is exposed.
 
-However, existing transportation digital twin systems still have obvious shortcomings.
-Perception is often limited by a single sensor: cameras are prone to missed detections under backlight, nighttime, and occlusion conditions, while LiDAR point clouds are sparse at long distances.
-Evaluations by Yu et al. on the nuScenes-C and Waymo-R benchmarks show that existing LiDAR-camera fusion detectors suffer significant performance degradation under disturbances such as a limited LiDAR field of view and camera desynchronization, and that the gain from camera input is far smaller than that from LiDAR \cite{yu2023robustness}.
-MSC-Bench evaluated six fusion detectors on 16 sensor corruption types and found that degradation is most severe when both LiDAR and camera are corrupted \cite{hao2025mscbench}.
-Research on MetaBEV also shows that the NDS of fusion models such as BEVFusion drops substantially when LiDAR is missing; their method improves NDS by 35.5\% over BEVFusion \cite{ge2023metabev}.
-Meanwhile, cross-intersection identity association remains unstable.
-In the multi-camera vehicle tracking task of the AI City Challenge 2022, the second-place system achieved an IDF1 of 0.8437 (IDP 0.8900, IDR 0.8020).
-Common problems in this task include Kalman prediction failure when vehicles turn, occlusions, and similar vehicles; participating systems need additional mechanisms such as track splitting, region constraints, and spatio-temporal matching to mitigate them \cite{li2022aic}.
-More importantly, detection, tracking, re-identification, and simulation have long been studied as independent modules.
-Each module continues to improve its accuracy on its own benchmark, but digital twin systems still generally lack closed-loop validation against real sensor data.
-Existing surveys point out that transportation digital twins still have significant gaps in real-time synchronization, data integrity, and real-world validation \cite{gu2025dt}.
-Although UVDT integrates single-intersection tracking, multi-intersection tracking, trajectory inference, and twin reproduction into a unified framework, it mainly targets ideal conditions and has not systematically examined sensor degradation, non-traffic scenarios, or aerial targets \cite{uvdt2025}.
-Overall, existing work still lacks a complete digital twin system that is multi-intersection, multimodal, and capable of reliable operation under degraded conditions.
+Digital twins provide a real-time mapping framework between physical entities and virtual models \cite{grieves2017digital}.
+In multi-intersection traffic scenes, existing studies have formed a relatively mature toolchain, and practice has expanded from single-intersection visualization to multi-intersection tracking and reproduction.
+For multimodal detection, LiDAR-camera fusion has continuously improved 3D detection accuracy on benchmarks such as nuScenes-C and Waymo-R \cite{yu2023robustness}.
+However, MSC-Bench and MetaBEV show that fusion detection degrades significantly when LiDAR or cameras are corrupted \cite{hao2025mscbench,ge2023metabev}.
+For tracking, JPDA and EKF maintain multi-object tracks under clutter, missed detections, and occlusion \cite{barShalom1988tracking}.
+For cross-intersection association, appearance re-identification, spatio-temporal constraints, and Hungarian matching are used to connect track segments from different intersections \cite{li2022aic}.
+At the system level, frameworks such as UVDT integrate single-intersection tracking, multi-intersection tracking, trajectory inference, and twin reproduction into a unified pipeline \cite{uvdt2025}.
+Together, these studies show that modular combinations of perception, tracking, association, and reproduction are feasible in offline evaluation.
+Accuracy and robustness remain the main evaluation dimensions.
 
-To address the above three shortcomings, this paper designs and implements a digital twin system for urban traffic that connects perception, tracking, association, and reproduction into a complete processing chain, and progressively presents the system architecture, core methods, and multidimensional validation.
-In terms of perception and tracking, the system fuses LiDAR point clouds and camera images, builds separate multi-object tracks for pedestrians and vehicles, and extends single-intersection tracks into continuous cross-intersection trajectories through appearance feature matching and trajectory interpolation.
-To cope with degraded conditions, this paper further examines the reliability of the system from three aspects: input noise, sensor failure, and weather change.
-In terms of system validation, this paper conducts overall experiments on four maps and five intersections, and transfers the system to a park scenario and a low-altitude drone scenario to examine its generalization and scalability to non-traffic scenes and aerial targets, respectively.
-These efforts constitute a complete traffic digital twin system from five aspects: system construction, core methods, robustness, generalization, and scalability.
+However, most of these studies do not treat time causality as an explicit constraint, and their evaluation is mainly performed on offline sequences.
+A typical pipeline collects the entire sequence first, then performs batch tracking, global Hungarian association, gap interpolation using the first point of the next intersection, and smoothing with the complete trajectory, and finally replays the result by timestamp.
+These practices are effective for offline accuracy.
+For an online twin, however, they cause future-information leakage.
+The output at time $t$ depends on trajectory endpoints, time differences, or global matching results that appear only after $t$, so the system cannot be deployed on real streaming data and can only produce a post-hoc animation.
+Multi-intersection scenes amplify this cost.
+Adjacent intersections have no sensor coverage in between, and completing the blind zone with the first point of the next intersection disguises offline post-processing as online prediction.
+V2X delay, packet loss, and bandwidth fluctuations further invalidate the ``collect first'' assumption.
+Existing surveys point out that traffic digital twins still have significant gaps in data integrity and real-world validation \cite{gu2025dt}, and systems such as UVDT mainly target ideal conditions \cite{uvdt2025}.
+Therefore, existing work still lacks a complete system that threads the time-causal constraint through perception, tracking, association, and completion.
+This is the gap addressed by this paper.
 
-The significance of this paper is that it integrates detection, tracking, cross-intersection association, trajectory completion, and virtual reproduction into an operational digital twin system.
-The multimodal fusion tracking and cross-intersection association methods provide a feasible solution for identity consistency and trajectory continuity across multiple intersections.
-The system remains operational under degraded conditions and can be transferred to park scenarios and low-altitude drones, providing a unified validation platform for traffic monitoring, autonomous driving testing, and low-altitude safety management.
-These explorations also provide a reference for digital twins to move from ``ideal-environment demonstrations'' to ``real-world deployments.''
+To address this gap, this paper builds a multi-intersection, multimodal traffic digital twin system and treats the time-causal constraint as the first constraint on system design.
+The system consists of LiDAR-camera-V2X collection nodes deployed at five intersections and a CARLA reproduction end.
+At the single-intersection level, frame-by-frame JPDA with EKF prediction and update is used, so the track at any time depends only on current and past measurements.
+At the cross-intersection level, an event-driven disappearance pool and two-stage quintic prediction are used.
+When a target leaves the previous intersection, a stage-1 trajectory is solved immediately from the road corridor and the exit state without using any future observation.
+After the target is confirmed at the next intersection, a stage-2 trajectory is re-solved with the observed arrival state, whose start and end boundaries are both no later than the current time.
+The reproduction end replays the complete trajectories by timestamp after they become available and is not part of the time-causal inference.
+To validate the system, experiments are conducted on four maps and 20 intersections and evaluated in four dimensions: tracking accuracy, robustness under degraded conditions, generalization to non-traffic scenes, and scalability to low-altitude drone targets.
+Section~\ref{sec4} presents the system composition, the time-causal design of online inference, two-stage cross-intersection prediction, and reproduction method.
 
 \section{Results}\label{sec2}
 
@@ -183,36 +190,47 @@ These explorations also provide a reference for digital twins to move from ``ide
 % 介绍我们这个孪生系统的组成结构，系统运行流程
 % 总的实验，各场景下总体实验结果，只写具有代表性的参数，例如MOTA等
 % 展示基本功能效果(人车孪生效果)
-The system consists of data collection nodes deployed at five major intersections (each equipped with one LiDAR, six cameras, and seven V2X devices) and a centralized server (equipped with one V2X device and the CARLA reproduction platform). It adopts an operating mechanism of ``collect and transmit on the fly, online inference, and streaming reproduction.''
-During operation, each collection node first captures point clouds and images. After preprocessing with PV-RCNN, YOLOv8, and ResNet-50 to extract 3D and 2D bounding boxes and appearance feature vectors of targets, the data are transmitted to the server via V2X.
-After receiving the data, the server sequentially performs single-intersection multi-object tracking with JPDA, infers trajectories in unknown regions with a quintic polynomial, and completes cross-intersection trajectory association based on feature matching.
+The system consists of data collection nodes deployed at five major intersections (each equipped with one LiDAR, six cameras, and seven V2X devices) and a centralized server (equipped with one V2X device and the CARLA reproduction platform).
+It adopts an operating mechanism of ``collect and transmit on the fly, online inference, and streaming reproduction.''
+During operation, each collection node first captures point clouds and images.
+After preprocessing with Point-Voxel Region-based Convolutional Neural Network (PV-RCNN), You Only Look Once version 8 (YOLOv8), and Residual Network with 50 layers (ResNet-50) to extract 3D and 2D bounding boxes and appearance feature vectors of targets, the data are transmitted to the server via V2X.
+After receiving the data, the server sequentially performs single-intersection multi-object tracking with JPDA.
+When a target leaves an intersection, it enters a disappearance pool and a stage-1 quintic polynomial is solved immediately from the road corridor and the exit state.
+When the target is confirmed at an adjacent intersection, incremental cross-intersection association is performed and the stage-2 trajectory is re-solved with the observed arrival state.
 Finally, the system smooths and denoises the associated trajectories and uses a vector-velocity driving strategy based on adjacent sampled frames to control targets to move in piecewise constant-speed straight lines, thereby reproducing spatio-temporally consistent twin trajectories in the CARLA virtual scene with high precision.
 
 We conducted experiments on four different maps to test the effectiveness of the system.
 Town01 and Town10 are maps included in the CARLA simulator; both have standard road topologies, spatial separation for mixed pedestrian and vehicle traffic, and complete 3D environments containing buildings and traffic facilities.
 HutbCarlaCity and Zhongdian are maps we built based on real-world road networks and appearances; the former represents Hunan University of Technology and Business and its surroundings, and the latter represents the Changsha Zhongdian Software Park and its surroundings.
 We ran 1200 frames on each map to simulate traffic conditions within two minutes, and used the overall average of the five intersections to represent the final result for that map.
-Tracking accuracy is evaluated with MOTA, MOTP, and HOTA, and the DetA, AssA, and LocA components of HOTA are also reported. Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
+Tracking accuracy is evaluated with Multiple Object Tracking Accuracy (MOTA, detection and ID preservation), Multiple Object Tracking Precision (MOTP, localization after matching), and Higher Order Tracking Accuracy (HOTA, separate evaluation of detection and association).
+The detection accuracy (Detection Accuracy, DetA), association accuracy (Association Accuracy, AssA), and localization accuracy (Localization Accuracy, LocA) components of HOTA are also reported.
+Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
 
 \subsection{Trajectory tracking via multi-modal fusion}
 % 具体介绍轨迹的跟踪，如何通过点云与图片得到轨迹，实验的设计与实现
-% 跨路口轨迹关联的实现，五次多项式预测+未来跟踪验证
-To obtain high-precision tracking trajectories, we track pedestrians and vehicles separately. The two pipelines are identical (algorithm details in Section~\ref{sec:intra_tracking}), and differ only in the JPDA parameter settings.
+% Online cross-intersection association and two-stage blind-zone prediction
+To obtain high-precision tracking trajectories, we track pedestrians and vehicles separately.
+The two pipelines are identical (algorithm details in Section~\ref{sec:intra_tracking}), and differ only in the JPDA parameter settings.
 
 First, the multimodal detection results are extracted, classified, and assembled.
 The obtained 3D and 2D bounding boxes are classified and assembled into the format required by the JPDA tracker, and the sensor and ego-vehicle poses are written synchronously.
 At the same time, appearance feature vectors are also written synchronously to support subsequent cross-intersection target re-identification.
 The appearance feature vectors are obtained during data collection using a ResNet-50 model fine-tuned on re-identification data.
-The detection sets are constructed separately for vehicles and pedestrians, and missing appearance features and category attributes are filled in to maintain a consistent detection structure. Details of first-frame initialization and subsequent multimodal fusion are given in Section~\ref{sec:intra_tracking}.
+The detection sets are constructed separately for vehicles and pedestrians, and missing appearance features and category attributes are filled in to maintain a consistent detection structure.
+Details of first-frame initialization and subsequent multimodal fusion are given in Section~\ref{sec:intra_tracking}.
 
-Before formal tracking, we perform offline Bayesian optimization of the JPDA tracker parameters on annotated tracking sequences.
-Vehicles and pedestrians are calibrated separately. The optimization protocol is given in Section~\ref{sec:param_config}, and the complete parameters for the 20 intersections are listed in Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} in the Appendix.
-After obtaining the calibrated parameters, the classified vehicle and pedestrian detection sets are fed into the corresponding JPDA trackers to obtain the track estimates for the current frame. Track initiation, confirmation, and state update follow the track management logic described in Section~\ref{sec:intra_tracking}.
+Before formal tracking, we perform offline Bayesian optimization of the JPDA parameters by intersection and category on annotated tracking sequences.
+The protocol is given in Section~\ref{sec:param_config}, and the complete parameters for the 20 intersections are listed in Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} in the Appendix.
+During online inference, the optimized parameters are kept fixed.
+The classified vehicle and pedestrian detection sets are fed into the corresponding JPDA trackers to obtain the current-frame tracks; track initiation, confirmation, and state update follow Section~\ref{sec:intra_tracking}.
 
-The system records the features of targets entering and leaving the intersection, and compares them with those of targets leaving and entering adjacent intersections, respectively.
-If the feature similarity between a target leaving the current intersection and a target entering an adjacent intersection exceeds a set threshold and the time interval is within a reasonable range, the two are considered the same target.
-Similarly, if the feature similarity between a target entering the current intersection and a target leaving an adjacent intersection exceeds a set threshold and the time interval is within a reasonable range, the two are considered the same target.
-After cross-intersection trajectories are associated, the system fits a quintic polynomial to the unknown region between the associated trajectories to obtain a continuous trajectory estimate.
+On top of the single-intersection tracks, the system performs online cross-intersection association and blind-zone prediction: when a target leaves an intersection, it enters a disappearance pool and receives a stage-1 prediction immediately; when the target is confirmed at an adjacent intersection, incremental association is performed only between the disappearance pool and the new tracks of the current frame, and the stage-2 trajectory is re-solved with the observed arrival state.
+The details are given in Section~\ref{sec:cross_intersection}.
+Finally, the A segment, blind-zone segment, and B segment are concatenated into a complete cross-intersection trajectory, which drives the CARLA reproduction by timestamp; the reproduction method is given in Section~\ref{sec:reproduction}.
+
+Experiments are conducted on four maps and 20 intersections.
+Single-intersection tracking accuracy is evaluated with MOTA, MOTP, and HOTA; the cross-intersection module outputs association logs, stage-1/stage-2 predictions, and complete trajectories, which are used to examine association correctness, trajectory seam distances, and the spatio-temporal consistency of CARLA reproduction.
 
 \subsection{Robustness under degraded conditions}
 % 消融实验，环境对系统的影响
@@ -237,7 +255,8 @@ For environmental change, we conduct experiments under different weather conditi
 Our system can be used not only in traffic scenarios but also in other scenarios; this paper takes a park scenario as an example.
 To verify the generalization of the system, we deploy it in a park scenario and test its operational feasibility in a non-traffic scene.
 We select a large flat area on the Town01 map to simulate the activity area in the center of a park.
-One LiDAR, six cameras, and one V2X device are placed at the center of the scene. The six cameras are arranged uniformly in a ring around the LiDAR, jointly covering a $360^\circ$ omnidirectional field of view, simulating a surveillance point in the center of the park.
+One LiDAR, six cameras, and one V2X device are placed at the center of the scene.
+The six cameras are arranged uniformly in a ring around the LiDAR, jointly covering a $360^\circ$ omnidirectional field of view, simulating a surveillance point in the center of the park.
 Twenty pedestrian targets are randomly generated in the scene to simulate crowd activity in a park.
 Pedestrians move randomly within the park, with randomly generated direction and speed, simulating crowd activity in a real park.
 The LiDAR and cameras continuously collect point cloud and image data in the scene, which are preprocessed and transmitted to the central server via the V2X device.
@@ -305,12 +324,14 @@ The main dataset is collected in CARLA's synchronous simulation mode.
 After loading a map, the simulation step is fixed at 0.05 s, and the weather is uniformly set to sunny to eliminate the influence of weather differences on experimental results across maps.
 The traffic flow in the scene consists of vehicles and pedestrians: 30 vehicles are controlled by the traffic manager for autonomous driving, and each vehicle is assigned a different blueprint and color as much as possible.
 There are 100 pedestrians; each pedestrian randomly selects a start point and a destination at least 60 m apart in the pedestrian area and walks at a random speed of 1.1--1.5 m/s.
-Both target types are generated with a fixed random seed. The start points, destinations, and speeds of pedestrians are also cached as trajectory scripts, so the same traffic scene can be reproduced on the same map.
+Both target types are generated with a fixed random seed.
+The start points, destinations, and speeds of pedestrians are also cached as trajectory scripts, so the same traffic scene can be reproduced on the same map.
 Before formal collection, 50 simulation steps are run so that vehicles settle on the ground and enter a stable driving state.
 
 The data collection node at each intersection consists of one LiDAR, six cameras, and seven V2X transmitters, and the central server is equipped with one V2X receiver.
 The LiDAR is installed at the center of the intersection, with 128 beams, a range of 200 m, a rotation rate of 20 Hz, and a point rate of 4 million points per second.
-The six cameras have a resolution of $1920\times1080$ and a $90^\circ$ horizontal field of view. They are arranged in a ring around the intersection and jointly cover $360^\circ$ with the LiDAR.
+The six cameras have a resolution of $1920\times1080$ and a $90^\circ$ horizontal field of view.
+They are arranged in a ring around the intersection and jointly cover $360^\circ$ with the LiDAR.
 The seven V2X devices are arranged at fixed relative positions; one is responsible for the point cloud, and the other six correspond to the six cameras.
 During collection, the LiDAR and six cameras are synchronized frame by frame through sensor queues: within each simulation step, the seven data streams are aligned by a common frame number and written into the same frame directory, avoiding frame misalignment caused by differences in sensor callback timing.
 
@@ -319,11 +340,13 @@ The point cloud is saved as a float32 .npy file, and each point contains 3D coor
 The six images are saved as JPG files by camera ID.
 A .mat file records the timestamp, sensor poses, and image paths of the frame.
 Target ground truth is generated directly from the true poses of vehicles and pedestrians in CARLA without manual annotation: for each target within 51.2 m of the intersection center, its timestamp, target ID, 3D position, length, width, and height are recorded, and continuous trajectories are formed by linking them over time by target ID.
-At the same time, point clouds and ground truth are organized into point cloud files and label files in the OpenPCDet format. Labels contain the target category, 3D center, length, width, height, and yaw angle, and are used for secondary training of PV-RCNN.
+At the same time, point clouds and ground truth are organized into point cloud files and label files in the OpenPCDet format.
+Labels contain the target category, 3D center, length, width, height, and yaw angle, and are used for secondary training of PV-RCNN.
 
 In addition to saving raw data, the collection node also performs online perception and transmission for each frame.
 The point cloud is fed into PV-RCNN retrained on the data in this paper to obtain 3D detection boxes; results with a score above 0.6 are sent to the server via V2X.
-Each image is processed by YOLOv8 for object detection. Targets with confidence above 0.25 are cropped and fed into a ResNet-50 fine-tuned on re-identification data to extract 2048-dimensional appearance features, which are then reduced to 128 dimensions by PCA and quantized to 128 bytes, and sent together with the 2D detection boxes via V2X.
+Each image is processed by YOLOv8 for object detection.
+Targets with confidence above 0.25 are cropped and fed into a ResNet-50 fine-tuned on re-identification data to extract 2048-dimensional appearance features, which are then reduced to 128 dimensions by Principal Component Analysis (PCA) and quantized to 128 bytes, and sent together with the 2D detection boxes via V2X.
 The receiver records the sending time and receiving time of each message frame by frame, providing a basis for delay statistics.
 The above collection process is repeated at five intersections on each map, and 1200 consecutive frames are collected for each map.
 
@@ -335,39 +358,50 @@ In the sensor failure experiment, the corresponding sensor is turned off before 
 In the weather experiment, with the same map, intersection, and traffic flow configuration, the CARLA weather is set to sunny, rainy, foggy, and nighttime, respectively, and data are recollected, so that the four weather subsets remain consistent in scene structure.
 
 The park subset is used to verify the generalization of the system in non-traffic scenarios.
-The experiment selects a flat area in Town05 as the park activity site. One LiDAR, six cameras, and one V2X device are deployed at the center of the site, and the six cameras are arranged in a ring around the LiDAR, jointly covering a $360^\circ$ field of view.
-Twelve pedestrians are randomly generated in the scene. Each pedestrian randomly selects a start point and a destination within the site and walks continuously at a random direction and speed.
+The experiment selects a flat area in Town05 as the park activity site.
+One LiDAR, six cameras, and one V2X device are deployed at the center of the site, and the six cameras are arranged in a ring around the LiDAR, jointly covering a $360^\circ$ field of view.
+Twelve pedestrians are randomly generated in the scene.
+Each pedestrian randomly selects a start point and a destination within the site and walks continuously at a random direction and speed.
 After reaching the destination, a new destination is selected to simulate the free activity of a crowd in a park.
 The collection process is consistent with the main dataset: sensor data are aligned frame by frame through a synchronization queue, point clouds are saved as .npy files, images are saved as JPG files, and data are sent to the server via V2X.
 The generation and motion of pedestrians use a fixed random seed, ensuring that the park subset can be reproduced.
 
 The drone subset is used to verify the scalability of the system to aerial targets.
-The experiment deploys the LiDAR on a building roof and adjusts the pitch angle so that it faces the sky and continuously scans the low-altitude area. Since drones are small in images and their appearance features are unstable, this subset mainly relies on point clouds for detection and tracking.
-Drone targets are generated in CARLA according to a preset 3D motion model: they perform a damped random walk within a set spatial range, with velocity driven by random acceleration and constrained by a maximum speed. When the position crosses the boundary, the corresponding velocity component is reversed; the heading follows the horizontal velocity, and the pitch angle follows the vertical velocity.
+The experiment deploys the LiDAR on a building roof and adjusts the pitch angle so that it faces the sky and continuously scans the low-altitude area.
+Since drones are small in images and their appearance features are unstable, this subset mainly relies on point clouds for detection and tracking.
+Drone targets are generated in CARLA according to a preset 3D motion model: they perform a damped random walk within a set spatial range, with velocity driven by random acceleration and constrained by a maximum speed.
+When the position crosses the boundary, the corresponding velocity component is reversed; the heading follows the horizontal velocity, and the pitch angle follows the vertical velocity.
 The low-altitude point clouds collected by the LiDAR are preprocessed and fed into PV-RCNN for 3D object detection, then tracked by JPDA to obtain continuous flight trajectories, and finally reproduced in the virtual scene.
 The operating range, maximum speed, and random seed of the drones are configurable, facilitating the repeated generation of flight trajectories at different altitudes and speeds.
 
 The model data consist of 3D detection data and re-identification image data: the 3D detection data are used for secondary training of PV-RCNN, and the re-identification image data are used for fine-tuning ResNet-50 and fitting the PCA dimensionality reduction model.
-The 3D detection data are collected by scene: 3000 annotated point cloud frames are collected for each map, using the same synchronization mode and sensor configuration as the main dataset. Each scene generates 50 vehicles and 100 pedestrians, and ground truth within 51.2 m of the intersection center is saved.
-Point clouds are organized in the OpenPCDet custom dataset format. Each frame contains 5 features: x, y, z, intensity, and frame timestamp; all points in the same frame share the timestamp.
+The 3D detection data are collected by scene: 3000 annotated point cloud frames are collected for each map, using the same synchronization mode and sensor configuration as the main dataset.
+Each scene generates 50 vehicles and 100 pedestrians, and ground truth within 51.2 m of the intersection center is saved.
+Point clouds are organized in the OpenPCDet custom dataset format.
+Each frame contains 5 features: x, y, z, intensity, and frame timestamp; all points in the same frame share the timestamp.
 Annotation boxes are obtained by transforming CARLA ground truth into the LiDAR coordinate system, and categories are uniformly mapped to Car, Truck, and Pedestrian.
-Traffic flow density differs across scenes, so the number of annotation boxes varies. For example, the 3000-frame training set of the Zhongdian Software Park map contains 50,725 3D annotation boxes (12,331 Car, 1,321 Truck, and 37,073 Pedestrian), averaging about 17 targets per frame.
+Traffic flow density differs across scenes, so the number of annotation boxes varies.
+For example, the 3000-frame training set of the Zhongdian Software Park map contains 50,725 3D annotation boxes (12,331 Car, 1,321 Truck, and 37,073 Pedestrian), averaging about 17 targets per frame.
 
 The re-identification image data contain 80 identities, including 51 pedestrian classes and 29 vehicle classes, with 40 images per class, totaling 3200 images.
 Images are collected by two roadside cameras, and each identity is continuously collected for 20 frames under each camera.
-Semantic segmentation maps are saved synchronously during collection. Target bounding boxes derived from semantic segmentation are cropped and resized to $224\times224$.
-The data are divided into a training set and a validation set at 9:1. The training set is augmented with occlusion and used to fine-tune ResNet-50, and the features extracted by the fine-tuned network are used to fit the PCA dimensionality reduction model.
+Semantic segmentation maps are saved synchronously during collection.
+Target bounding boxes derived from semantic segmentation are cropped and resized to $224\times224$.
+The data are divided into a training set and a validation set at 9:1.
+The training set is augmented with occlusion and used to fine-tune ResNet-50, and the features extracted by the fine-tuned network are used to fit the PCA dimensionality reduction model.
 
 \subsection{V2X Information Flow}
 % V2X信息流的设计，数据传输格式，传输延迟统计方法
 
 The V2X information flow connects the collection nodes deployed at each intersection with the central server, and is responsible for the online transmission of detection results and appearance features.
-The system adopts an ``edge preprocessing, frame-by-frame transmission, central aggregation'' approach: raw point clouds and images remain at the collection node. The collection node first completes 3D detection, 2D detection, and appearance feature extraction, and sends only detection boxes and compressed features via V2X, avoiding raw data occupying link bandwidth.
+The system adopts an ``edge preprocessing, frame-by-frame transmission, central aggregation'' approach: raw point clouds and images remain at the collection node.
+The collection node first completes 3D detection, 2D detection, and appearance feature extraction, and sends only detection boxes and compressed features via V2X, avoiding raw data occupying link bandwidth.
 The point cloud detection results and the six camera detection results of each frame carry the same frame number and intersection ID, so the server can group data from different sensors and different intersections into the same frame for subsequent tracking and cross-intersection association.
 
 Each intersection collection node is equipped with seven V2X transmitters: one connected to the LiDAR processing unit and six connected to the six cameras.
 The central server is equipped with one V2X receiver.
-The transmitters are installed at fixed relative positions at the collection node. All devices use the same V2X channel and distinguish data sources by intersection ID.
+The transmitters are installed at fixed relative positions at the collection node.
+All devices use the same V2X channel and distinguish data sources by intersection ID.
 The server starts tracking and reproduction for a frame after receiving all intersection data for that frame; therefore, the completion time of the information flow is determined by the slowest link.
 
 The LiDAR link sends 3D detection results.
@@ -376,9 +410,11 @@ Only detection results with confidence above 0.6 are sent.
 The camera link sends 2D detection results and appearance features.
 Each target corresponds to two messages: one text message contains the frame number, intersection ID, camera ID, target category, 2D box, sending time, and data type flag, where the data type flag ``img'' indicates image detection.
 The other is a binary message containing the frame number, intersection ID, camera ID, target index, and a 128-byte appearance feature.
-The appearance feature is obtained from the 2048-dimensional vector extracted by the ResNet-50 fine-tuned on re-identification data, reduced to 128 dimensions by an offline-fitted PCA model, and then quantized to 8-bit integers at a fixed scale. The feature of a single target occupies only 128 bytes.
+The appearance feature is obtained from the 2048-dimensional vector extracted by the ResNet-50 fine-tuned on re-identification data, reduced to 128 dimensions by an offline-fitted PCA model, and then quantized to 8-bit integers at a fixed scale.
+The feature of a single target occupies only 128 bytes.
 After receiving it, the server only needs to perform dequantization and use it for cosine similarity comparison, without running ResNet-50 again.
-The server dequantizes at the same scale for association. The confidence threshold for camera detection is 0.25.
+The server dequantizes at the same scale for association.
+The confidence threshold for camera detection is 0.25.
 
 The server's receiver parses text and binary messages, writes the detection boxes, categories, and features of the same frame into the log for that frame, and establishes correspondences by intersection, camera, and target index.
 Each message records its sending time before transmission, and the receiver records its receiving time during parsing; the difference between the two is the transmission delay of the message.
@@ -393,10 +429,11 @@ This design trades lower link overhead for real-time aggregation of detection an
 % 系统所用到的模型
 
 The perception and feature transmission chain of the system consists of four components: PV-RCNN, YOLOv8, ResNet-50, and PCA, which are used for 3D detection, 2D detection, appearance feature extraction, and feature dimensionality reduction and quantization, respectively.
-This paper performs secondary training on PV-RCNN and ResNet-50, directly uses COCO-pretrained weights for YOLOv8, and fits PCA offline in Python.
+This paper performs secondary training on PV-RCNN and ResNet-50, directly uses Common Objects in Context (COCO) pretrained weights for YOLOv8, and fits PCA offline in Python.
 
 PV-RCNN is initialized with the pretrained weights provided by OpenPCDet and retrained on the combined training sets of all scenes to obtain a single unified weight set shared by all scenes.
-During training, ground-truth sampling, random flipping, random rotation of $\pm45^\circ$, and random scaling of 0.95--1.05 are used for data augmentation. The point cloud range is $\pm51.2$ m, and the voxel size is $0.05\times0.05\times0.1$ m.
+During training, ground-truth sampling, random flipping, random rotation of $\pm45^\circ$, and random scaling of 0.95--1.05 are used for data augmentation.
+The point cloud range is $\pm51.2$ m, and the voxel size is $0.05\times0.05\times0.1$ m.
 
 Appearance features are extracted by ResNet-50, which is fine-tuned in Python on the re-identification image data.
 Fine-tuning starts from ImageNet-pretrained ResNet-50 weights and replaces the original 1000-class fully connected layer with an 80-class classification head.
@@ -406,7 +443,8 @@ The input image $I$ is passed through the backbone and global average pooling to
 \mathbf{f}=\mathrm{GAP}\left(\mathrm{ResNet}_{50}(I)\right)\in\mathbb{R}^{2048}.
 \end{equation}
 Training uses the cosine-Softmax loss.
-Let the embedding corresponding to the $i$-th training image be $\mathbf{f}_i$ and the classification weight of the $j$-th class be $\mathbf{w}_j$. After L2 normalization, the cosine logit is computed as:
+Let the embedding corresponding to the $i$-th training image be $\mathbf{f}_i$ and the classification weight of the $j$-th class be $\mathbf{w}_j$.
+After L2 normalization, the cosine logit is computed as:
 \begin{equation}
 \label{eq:cosine_logit}
 \tilde{\mathbf{f}}_i=\frac{\mathbf{f}_i}{\lVert\mathbf{f}_i\rVert_2},\qquad
@@ -439,7 +477,8 @@ Let the feature matrix be $\mathbf{X}=[\mathbf{x}_1,\ldots,\mathbf{x}_M]\in\math
 \mathbf{C}=\frac{1}{M-1}\sum_{i=1}^{M}
 (\mathbf{x}_i-\boldsymbol{\mu})(\mathbf{x}_i-\boldsymbol{\mu})^{\top}.
 \end{equation}
-An eigendecomposition is performed on $\mathbf{C}$, and the eigenvectors are sorted in descending order of eigenvalue. The first $d=128$ eigenvectors form the projection matrix $\mathbf{U}_d\in\mathbb{R}^{2048\times d}$, and the reduced feature is
+An eigendecomposition is performed on $\mathbf{C}$, and the eigenvectors are sorted in descending order of eigenvalue.
+The first $d=128$ eigenvectors form the projection matrix $\mathbf{U}_d\in\mathbb{R}^{2048\times d}$, and the reduced feature is
 \begin{equation}
 \label{eq:pca_proj}
 \mathbf{z}_i=\mathbf{U}_d^{\top}(\mathbf{x}_i-\boldsymbol{\mu})\in\mathbb{R}^{d}.
@@ -520,7 +559,8 @@ To suppress the combinatorial growth of joint events, this paper uses $k$-best J
 Track initiation and termination use the \texttt{Integrated} track logic.
 For measurements not assigned to existing tracks, the tracker initializes tentative tracks according to the new target birth density; a tentative track that continuously receives associations in consecutive frames and whose accumulated track score exceeds the confirmation threshold $T_c$ becomes a confirmed track.
 A confirmed track is deleted when its score falls below the deletion threshold $T_d$.
-The detection probability, clutter density, new target birth density, $T_c$, $T_d$, target death rate, and the coarse and fine gating thresholds $A_1$ and $A_2$ are all parameters to be calibrated, and are optimized offline by intersection and category. The detailed protocol is given in Section~\ref{sec:param_config}.
+The detection probability, clutter density, new target birth density, $T_c$, $T_d$, target death rate, and the coarse and fine gating thresholds $A_1$ and $A_2$ are all parameters to be calibrated, and are optimized offline by intersection and category.
+The detailed protocol is given in Section~\ref{sec:param_config}.
 
 In terms of multimodal fusion strategy, the first frame uses only LiDAR detections to initialize tracks, avoiding false alarms during camera initialization.
 From the second frame onward, LiDAR 3D detections and camera 2D detections are merged by category and fed into the corresponding tracker.
@@ -534,10 +574,12 @@ The position and velocity sequences of the track are also used as the input for 
 \label{sec:param_config}
 % 最优参数的离线优化方法，为什么要分开配置，参数的搜索范围和优化目标函数
 
-Section~\ref{sec:intra_tracking} presented the state model and association procedure of the tracker. This section describes the offline optimization method for its 8 parameters to be calibrated.
+Section~\ref{sec:intra_tracking} presented the state model and association procedure of the tracker.
+This section describes the offline optimization method for its 8 parameters to be calibrated.
 This paper selects 5 intersections on each of the four maps, for a total of 20 intersections.
 JPDA tracker parameters are configured separately for vehicles and pedestrians, so each intersection requires two parameter sets, one for vehicles and one for pedestrians, totaling 40 sets for 20 intersections.
-Intersections differ in geometry, sensor mounting positions, traffic flow density, and occlusion severity, so a single global parameter set can hardly adapt to all intersections. Therefore, this paper does not use a globally unified parameter set, but calibrates parameters offline for each intersection and each target type separately.
+Intersections differ in geometry, sensor mounting positions, traffic flow density, and occlusion severity, so a single global parameter set can hardly adapt to all intersections.
+Therefore, this paper does not use a globally unified parameter set, but calibrates parameters offline for each intersection and each target type separately.
 For example, the detection probability ranges from 0.73 to 0.90 for vehicles and from 0.53 to 0.95 for pedestrians.
 The pedestrian clutter density spans about three orders of magnitude, further demonstrating the necessity of per-intersection calibration.
 Calibration is performed on annotated tracking sequences using Bayesian optimization.
@@ -552,19 +594,191 @@ Using MOTA as the evaluation metric, this paper takes $100-\mathrm{MOTA}$ as the
 \label{eq:jpda_opt}
 \end{equation}
 where $\boldsymbol{\theta}=(P_{\mathrm{D}},\lambda_{\mathrm{c}},\lambda_{\mathrm{b}},T_{\mathrm{c}},T_{\mathrm{d}},P_{\mathrm{d}},A_1,A_2)$ is the vector of 8 parameters to be optimized, $\Theta_c$ is the parameter search space for category $c$, $j=1,\ldots,20$ is the intersection index, $c\in\{\mathrm{veh},\mathrm{ped}\}$ denotes vehicle or pedestrian, and $\mathrm{MOTA}_{j,c}(\boldsymbol{\theta})$ is the MOTA of that intersection and target type under parameters $\boldsymbol{\theta}$.
-MOTA is computed by the CLEAR MOT metric with a Euclidean distance scale of 2 m and a similarity threshold of 0.5 \citep{bernardin2008clearmot}; its definition is given in Section~\ref{sec:metrics}.
+MOTA is computed with the CLEAR MOT (Classification of Events, Activities and Relationships Multi-Object Tracking) matching framework using a Euclidean distance scale of 2 m and a similarity threshold of 0.5 \citep{bernardin2008clearmot}.
+The evaluation timesteps are the union of ground-truth and track timestamps, and track outputs beyond the ground-truth annotation period are counted as false positives.
+Its definition is given in Section~\ref{sec:metrics}.
 The maximum number of objective function evaluations is 100 for each intersection and each target type, and the maximum number of tracks is fixed at 500.
 To suppress the combinatorial growth of joint association events, at most 50 feasible joint events are retained per association cluster, i.e., k-best JPDA with $k=50$.
 The optimized parameters are kept fixed during tracking and are not adaptively adjusted frame by frame; the system loads the corresponding configuration by map and intersection ID.
 Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} in the Appendix list the vehicle and pedestrian parameters for the 20 intersections, respectively.
 
-\subsection{Correlation of Trajectories Across Intersections}
+\subsection{Trajectory Prediction in Unknown Areas Between Adjacent Intersections}
+\label{sec:cross_intersection}
 
+The unknown region between adjacent intersections has no sensor coverage.
+After a target leaves one intersection and before it is re-detected at the adjacent intersection, the system cannot directly observe its position.
+If this gap is discarded, the cross-intersection trajectory is temporally discontinuous.
+If constant-velocity extrapolation in free space is used, the trajectory may deviate from the road.
+This paper divides unknown-region prediction into three steps: constructing inter-intersection corridors, two-stage quintic polynomial inference, and concatenating the predicted segment with the observed trajectories at both ends.
+
+First, inter-intersection corridors are constructed.
+Let the adjacent intersections be $A$ and $B$.
+In the offline stage, each exit lane of $A$ and each entry lane of $B$ are extracted from the CARLA road topology, lane centerlines are obtained by global route planning, and each centerline is parameterized by arc length as
+\begin{equation}
+\mathbf{c}(s)=\left(x(s),y(s),z(s)\right),\qquad s\in[0,L],
+\label{eq:corridor_curve}
+\end{equation}
+where $L$ is the corridor length and $z(s)$ is the road surface elevation.
+Each exit lane corresponds to an independent corridor, so multiple candidate corridors can exist for the same intersection pair.
+The corridor ID records the start intersection, end intersection, and lane ID.
+Corridors are generated and saved once before the system runs.
+The online stage only performs table lookups and does not access the simulator.
+
+For any target position $\mathbf{p}=(x,y,z)$, it is projected onto the corridor to obtain the along-road arc length and lateral offset:
+\begin{equation}
+s(\mathbf{p})=\arg\min_{s\in[0,L]}\left\|\mathbf{p}_{xy}-\mathbf{c}_{xy}(s)\right\|_2,
+\qquad
+l(\mathbf{p})=\left(\mathbf{p}_{xy}-\mathbf{c}_{xy}\big(s(\mathbf{p})\big)\right)^{\top}\mathbf{n}\big(s(\mathbf{p})\big),
+\label{eq:corridor_projection}
+\end{equation}
+where $\mathbf{p}_{xy}$ is the planar position and $\mathbf{n}(s)$ is the left normal of the corridor at $s$.
+After projection, the target state is decomposed into along-road and lateral components, and subsequent prediction and association are performed in this coordinate system.
+
+In the corridor coordinate system, let the exit event of the target at intersection $A$ be $(t_e,\mathbf{p}_e,\mathbf{v}_e,\mathbf{a}_e)$ and its arrival event at intersection $B$ be $(t_c,\mathbf{p}_c,\mathbf{v}_c,\mathbf{a}_c)$.
+After projecting both states onto the corridor, the along-road position, velocity, and acceleration are denoted by $(s_e,\dot{s}_e,\ddot{s}_e)$ and $(s_c,\dot{s}_c,\ddot{s}_c)$, and the lateral quantities by $(l_e,\dot{l}_e,\ddot{l}_e)$ and $(l_c,\dot{l}_c,\ddot{l}_c)$.
+Let $T=t_c-t_e$ and $\tau=(t-t_e)/T$.
+In normalized time, quintic polynomials are solved separately for the along-road and lateral coordinates:
+\begin{equation}
+s(\tau)=\sum_{i=0}^{5}a_i\tau^i,\qquad
+l(\tau)=\sum_{i=0}^{5}b_i\tau^i.
+\label{eq:quintic}
+\end{equation}
+Taking the along-road component as an example, let $\Delta s=s_c-s_e$.
+The coefficients are uniquely determined by the positions, velocities, and accelerations at both ends:
+\begin{equation}
+\begin{aligned}
+a_0&=s_e,\qquad
+a_1=\dot{s}_eT,\qquad
+a_2=\frac{1}{2}\ddot{s}_eT^2,\\
+a_3&=10\Delta s-6\dot{s}_eT-4\dot{s}_cT-\frac{3}{2}\ddot{s}_eT^2+\frac{1}{2}\ddot{s}_cT^2,\\
+a_4&=-15\Delta s+8\dot{s}_eT+7\dot{s}_cT+\frac{3}{2}\ddot{s}_eT^2-\ddot{s}_cT^2,\\
+a_5&=6\Delta s-3\dot{s}_eT-3\dot{s}_cT-\frac{1}{2}\ddot{s}_eT^2+\frac{1}{2}\ddot{s}_cT^2.
+\end{aligned}
+\label{eq:quintic_coeff}
+\end{equation}
+The lateral polynomial $b_i$ takes the same form, with $\Delta s$ replaced by $\Delta l=l_c-l_e$ and the velocities and accelerations replaced by their lateral components.
+In this way, the along-road and lateral curves are continuous in position, velocity, and acceleration at both ends.
+The final world coordinates are
+\begin{equation}
+\mathbf{p}(t)=\mathbf{c}\big(s(t)\big)+l(t)\,\mathbf{n}\big(s(t)\big)+\begin{bmatrix}0\\0\\h\end{bmatrix},
+\label{eq:quintic_world}
+\end{equation}
+where $h$ is the height offset of the target center relative to the road surface.
+The corridor provides the road surface elevation, and $h$ restores the target center height, preventing the predicted trajectory from sticking to the ground.
+
+The above boundary conditions are used at two moments.
+Stage 1 is executed frame by frame after the target leaves $A$, when the endpoint has not yet been observed.
+At each frame, the current predicted state is used as the start, the detection boundary at intersection $B$ is used as the end, and a quintic polynomial is solved along the corridor.
+Only the next-frame state is retained as an internal candidate.
+The detection boundary of $B$ is taken as the position on the corridor at distance $R_{\mathrm{eff}}^{B}$ from the center of $B$, i.e., $s_{\mathrm{entry}}=L-R_{\mathrm{eff}}^{B}$, where $L$ is the corridor length and $R_{\mathrm{eff}}^{B}$ is the effective detection range of intersection $B$ for that target category.
+If $s_{\mathrm{entry}}\le s_e$, the detection ranges of the two ends overlap, and the target has already entered the detection range of $B$ when leaving $A$.
+Unknown-region prediction is not needed and association is performed directly.
+The terminal lateral offset is set to zero, the terminal speed is set to $\rho$ times the road speed limit $v_{\mathrm{lim}}$ ($\rho\in(0,1)$ is the speed ratio), and the terminal acceleration is set to zero.
+The prediction horizon is the ratio of the remaining distance to the average speed:
+\begin{equation}
+T_{\mathrm{est}}=\frac{s_{\mathrm{entry}}-s}{\bar v},\qquad
+\bar v=\frac{1}{2}\left(\max(\dot{s},0)+\rho v_{\mathrm{lim}}\right),
+\label{eq:stage1_time}
+\end{equation}
+It is recomputed at each frame, without a preset fixed maximum prediction duration.
+When the predicted position reaches $s_{\mathrm{entry}}$, forward prediction stops and the target enters a waiting state near the boundary.
+If the waiting time exceeds the waiting threshold $T_{\mathrm{wait}}$ and the target is still not matched with a new track at $B$, it is judged that the target has not entered $B$, and the predicted trajectory is deleted.
+If a match succeeds before reaching the boundary, the quintic polynomial for the current frame is immediately re-solved with the arrival position at $B$ as the endpoint, so that the predicted trajectory is continuous with the observation at $B$.
+
+While the target is in the blind zone, the system does not output a trajectory-level prediction externally.
+Instead, it outputs the frozen last known state and an uncertainty region:
+\begin{equation}
+\mathcal{U}_t=\left\{\mathbf{c}(s)+l\,\mathbf{n}(s)\;\middle|\;
+s_{\min}(t)\le s\le s_{\max}(t),\;|l|\le l_{\max}\right\},
+\label{eq:uncertainty_region}
+\end{equation}
+where
+\begin{equation}
+s_{\min}(t)=\max\left(0,s_e-v_{\max}(t-t_e)\right),\qquad
+s_{\max}(t)=\min\left(s_{\mathrm{entry}},s_e+v_{\max}(t-t_e)\right),
+\label{eq:uncertainty_bounds}
+\end{equation}
+$v_{\max}$ is the maximum speed of that target category and $l_{\max}$ is the lateral offset limit.
+The last known state $(t_e,\mathbf{p}_e,\mathbf{v}_e,\mathbf{a}_e)$ remains unchanged during the blind zone.
+The predicted trajectory only serves as an internal candidate for association and does not enter the online output history.
+After the target is confirmed at $B$, the system submits the entire predicted trajectory at once, and only then does it enter the output history.
+
+Stage 2 is executed after the target is confirmed at intersection $B$.
+At this point, the current predicted state is used as the start, the true arrival state at $B$ is used as the end, and the quintic polynomial is re-solved with $T=t_c-t$.
+If the target has already reached the detection boundary, the waiting state at the boundary is used as the start.
+The terminal state uses the true arrival position, velocity, and acceleration.
+After a successful match, the system submits the entire predicted trajectory from exit to arrival at once, and only then writes it into the output history.
+If the arrival point deviates from the lane center, the lateral polynomial smoothly transitions $l(t)$ from the exit lateral offset to the arrival lateral offset, so lane changes in the unknown region can be represented naturally.
+The tracker state does not contain acceleration.
+$\ddot{s}_e$ and $\ddot{s}_c$ are estimated by a quadratic least-squares fit over the last few points of the trajectory and clipped to $[-a_{\max},a_{\max}]$ ($a_{\max}$ is the acceleration limit), avoiding mid-curve overshoot caused by finite-difference noise.
+
+Stage 2 needs to know which exit event the arrival event belongs to.
+To this end, this paper maintains a disappearance pool: a target enters the pool after leaving, and association is attempted immediately when a new track is confirmed, without waiting for all intersection trajectories to be collected.
+
+Exit events are generated by the single-intersection tracker in Section~\ref{sec:intra_tracking}: when the last position of a track exceeds 90\% of the effective detection range of that intersection, its position, velocity, acceleration, representative feature, and departure time are recorded.
+When the target leaves $A$, the exit event is written into the disappearance pool.
+After the target is confirmed by JPDA as a new track at $B$, the time $\Delta_{\mathrm{conf}}$ seconds after the first frame is taken as the arrival time $t_c$, where $\Delta_{\mathrm{conf}}$ is the confirmation delay of the arrival track (0.5 s in this paper).
+Only frames with $t\le t_c$ are used to estimate the arrival state and appearance feature.
+
+Let $d_{\mathrm{road}}=s_c-s_e$ be the along-road distance.
+For each unmatched exit event in the disappearance pool, candidates are filtered by the following conditions:
+\begin{itemize}
+\item Time causality: $0<t_c-t_e\le d_{\mathrm{road}}/v_{\min}+T_{\mathrm{wait}}$.
+\item Speed reachability: $v_{\min}\le d_{\mathrm{road}}/(t_c-t_e)\le v_{\max}$, where $v_{\min}$ and $v_{\max}$ are the minimum and maximum speeds of that target category.
+\item Appearance similarity: the cosine distance between the exit and arrival representative features does not exceed the appearance threshold $\tau_f$.
+\item Lateral offset: $|l_e|\le l_{\max}$ and $|l_c|\le l_{\max}$, where $l_{\max}$ is the lateral offset limit.
+\item Actual distance: $\|\mathbf{p}_e-\mathbf{c}(s_e)\|\le d_{\mathrm{proj}}$ and $\|\mathbf{p}_c-\mathbf{c}(s_c)\|\le d_{\mathrm{proj}}$, where $d_{\mathrm{proj}}$ is the actual distance limit.
+\item Direction consistency: $\cos\left(\mathbf{v}_{e,xy},\mathbf{t}(s_e)\right)\ge\cos_{\min}$, where $\mathbf{t}(s)$ is the corridor tangent and $\cos_{\min}$ is the direction cosine lower bound.
+\item Endpoint constraints: $s_e\le s_{\mathrm{exit,max}}$ and $L-s_c\le s_{\mathrm{entry,max}}$, where $s_{\mathrm{exit,max}}$ and $s_{\mathrm{entry,max}}$ are the maximum allowed arc lengths at the exit and arrival ends, respectively.
+\end{itemize}
+The actual-distance check excludes points that fall on the extension of the corridor, project to an endpoint, and have a small lateral offset but a large along-road distance.
+The direction check excludes wrong matches caused by reverse or lateral crossing of the intersection.
+The endpoint constraints are skipped when the corridor length is less than 100 m, because the two ends of a short corridor are close and the exit event may already be near the corridor end.
+
+Candidates passing the gates are scored by
+\begin{equation}
+C=w_f\frac{d_{\mathrm{feat}}}{\tau_f}
++w_t\frac{\left|v_{\mathrm{eff}}-v_{\mathrm{prior}}\right|}{v_{\mathrm{prior}}}
+\label{eq:match_cost}
+\end{equation}
+where $w_f,w_t$ are weights, $d_{\mathrm{feat}}$ is the appearance cosine distance, $v_{\mathrm{eff}}=d_{\mathrm{road}}/(t_c-t_e)$ is the along-road average speed, and $v_{\mathrm{prior}}=\rho v_{\mathrm{lim}}$ is the prior speed.
+Hungarian matching is performed on the small number of candidates at the same arrival time to obtain a one-to-one assignment.
+Unmatched exit events continue frame-by-frame prediction.
+After the predicted trajectory reaches the detection boundary, it enters waiting.
+If it remains unmatched beyond $T_{\mathrm{wait}}$, it is deleted.
+
+After the unknown-region trajectory is obtained, it is concatenated with the observed trajectories at both ends.
+Let the unknown-region trajectory obtained in stage 2 be $\mathcal{T}^{g}$, with start and end times $[t_g^{\mathrm{start}},t_g^{\mathrm{end}}]$.
+The complete cross-intersection trajectory is assembled from three segments:
+\begin{equation}
+\mathcal{T}=\mathcal{T}^{A}\!\left(t\le t_g^{\mathrm{start}}\right)
+\;\oplus\;\mathcal{T}^{g}
+\;\oplus\;\mathcal{T}^{B}\!\left(t\ge t_g^{\mathrm{end}}\right),
+\label{eq:trajectory_assembly}
+\end{equation}
+where $\mathcal{T}^{A}$ and $\mathcal{T}^{B}$ are the exit trajectory at $A$ and the arrival trajectory at $B$, respectively, and $\oplus$ denotes concatenation in temporal order with duplicate timestamps removed.
+The above equation concatenates adjacent intersection segments.
+If the arrival trajectory of one segment is also the exit trajectory of another segment, the segments are further concatenated until there is no successor, yielding the global complete trajectory:
+\begin{equation}
+\mathcal{T}^{\mathrm{global}}=\mathcal{T}_1\oplus\mathcal{T}_2\oplus\cdots\oplus\mathcal{T}_K.
+\label{eq:global_trajectory}
+\end{equation}
+Concatenation is completed when the target is confirmed at $B$: the $A$ segment has already been output by the $A$ intersection tracker, the gap segment is determined by stage 2, and the $B$ segment starts at the arrival time and is appended frame by frame as the $B$ intersection tracks.
+Therefore, concatenation does not need to wait for the $B$ segment to end and does not depend on future observations.
+Velocities are recomputed from the concatenated positions to avoid inconsistency between the velocity coordinate systems in the two trajectory files.
+To measure concatenation quality, the seam errors at the two ends are defined as
+\begin{equation}
+e_{\mathrm{start}}=\left\|\mathbf{p}^{A}_{\mathrm{last}}-\mathbf{p}^{g}_{\mathrm{first}}\right\|_2,\qquad
+e_{\mathrm{end}}=\left\|\mathbf{p}^{g}_{\mathrm{last}}-\mathbf{p}^{B}_{\mathrm{first}}\right\|_2
+\label{eq:join_error}
+\end{equation}
+The concatenated complete trajectory is passed to Section~\ref{sec:reproduction} for spatio-temporal consistent reproduction.
 \subsection{Spatio-Temporal Consistent Reproduction}
 \label{sec:reproduction}
 % 时空一致性
 
 Cross-intersection association and trajectory completion produce discrete trajectories with timestamps, which are smoothed and denoised before driving virtual targets in CARLA.
+The reproduction end uses the complete trajectories as a reference and drives CARLA targets by timestamp, so as to verify the spatio-temporal consistency of the online inference results in the virtual scene.
 Directly setting a target to each trajectory point frame by frame causes teleportation, jitter, and targets remaining present outside the start and end times of the trajectory.
 To maintain temporal and spatial consistency between virtual and real targets, this paper combines fixed-step synchronous simulation with vector-velocity driving for reproduction.
 
@@ -591,7 +805,8 @@ In space, the tracking result is first transformed from the roadside LiDAR coord
 The spawn position is the first point of the trajectory, and the initial orientation is determined by the first displacement vector, ensuring that the virtual target and the tracked target are aligned in the same coordinate system and orientation reference.
 
 At the control level, vehicles and pedestrians use different driving methods.
-For vehicles, the target heading $\psi^*=\operatorname{atan2}(v_y^*,v_x^*)$ and target speed $\|\mathbf{v}^*\|$ are computed from the target velocity vector. The heading error is used for steering, and the speed error is used for throttle and brake:
+For vehicles, the target heading $\psi^*=\operatorname{atan2}(v_y^*,v_x^*)$ and target speed $\|\mathbf{v}^*\|$ are computed from the target velocity vector.
+The heading error is used for steering, and the speed error is used for throttle and brake:
 \begin{equation}
 \label{eq:repro_steer}
 e_\psi=\operatorname{wrap}(\psi^*-\psi),\qquad
@@ -623,15 +838,32 @@ s_{ij}=\max\left(0,1-\frac{d_{ij}}{2}\right),
 where $d_{ij}$ is the Euclidean distance (m) between tracked target $i$ and ground-truth target $j$ on the xy plane, with a distance scale of 2 m.
 The similarity threshold is 0.5, so the two can be matched only when $d_{ij}\le 1$ m.
 
-MOTA and MOTP use the CLEAR MOT matching framework \citep{bernardin2008clearmot} and are computed by MATLAB \texttt{trackCLEARMetrics}.
+MOTA and MOTP adapt the CLEAR MOT matching and error accumulation framework \citep{bernardin2008clearmot} with two adjustments: the evaluation timesteps are the union of ground-truth and track timestamps, and track outputs beyond the ground-truth annotation period are counted as false positives.
+MOTP uses the average similarity rather than the average distance of the original formulation.
+Let $\mathcal{T}_{\mathrm{gt}}$ and $\mathcal{T}_{\mathrm{tr}}$ be the sets of ground-truth and track timestamps, respectively, and let the evaluation timestep set be their union $\mathcal{T}=\mathcal{T}_{\mathrm{gt}}\cup\mathcal{T}_{\mathrm{tr}}$.
 MOTA is defined as
 \begin{equation}
 \mathrm{MOTA}
-= 1-\frac{\sum_t \left(FN_t+FP_t+IDSW_t\right)}
-{\sum_t N_t^{\mathrm{gt}}},
+= 1-\frac{\sum_{t\in\mathcal{T}} \left(\mathrm{FN}_t+\mathrm{FP}_t+\mathrm{IDSW}_t\right)}
+{\sum_{t\in\mathcal{T}} N_t^{\mathrm{gt}}},
 \label{eq:mota}
 \end{equation}
-where $FN_t$, $FP_t$, and $IDSW_t$ are the number of false negatives, false positives, and ID switches at frame $t$, respectively, and $N_t^{\mathrm{gt}}$ is the number of ground-truth targets at frame $t$.
+where $t\in\mathcal{T}$, $\mathrm{FN}_t$, $\mathrm{FP}_t$, and $\mathrm{IDSW}_t$ are the number of false negatives, false positives, and ID switches at that timestep, respectively, and $N_t^{\mathrm{gt}}$ is the number of ground-truth targets at that timestep.
+The per-timestep counts are directly obtained from the Hungarian matching result:
+\begin{equation}
+\mathrm{TP}_t=|\mathcal{M}_t|,\qquad
+\mathrm{FN}_t=|\mathcal{G}_t|-|\mathcal{M}_t|,\qquad
+\mathrm{FP}_t=|\mathcal{P}_t|-|\mathcal{M}_t|,
+\label{eq:frame_counts}
+\end{equation}
+where $\mathcal{G}_t$, $\mathcal{P}_t$, and $\mathcal{M}_t$ are the ground-truth set, track set, and matched-pair set at timestep $t$, respectively.
+The number of ID switches is defined as
+\begin{equation}
+\mathrm{IDSW}_t=\sum_{g\in\mathcal{G}_t\cap\mathcal{G}_{t-1}}
+\mathbf{1}\left[m_t(g)\neq m_{t-1}(g)\right],
+\label{eq:idsw}
+\end{equation}
+where $m_t(g)$ is the track ID matched to ground truth $g$ at timestep $t$; if $g$ is unmatched at either timestep, it is not counted as a switch.
 
 Based on the above matching results, MOTP is defined as the average similarity percentage:
 \begin{equation}
@@ -640,23 +872,38 @@ Based on the above matching results, MOTP is defined as the average similarity p
 \sum_{(i,j)\in\mathcal{M}} s_{ij},
 \label{eq:motp}
 \end{equation}
-where $\mathcal{M}$ is the set of matched target pairs across all frames.
+where $\mathcal{M}$ is the set of matched target pairs over all timesteps in $\mathcal{T}$.
 Therefore, a larger MOTP in this paper indicates more accurate localization of matched pairs, which differs from the original CLEAR MOT definition of MOTP in meters, where smaller is better.
 
 HOTA evaluates detection and association separately and averages over localization similarity thresholds $\mathcal{A}=\{0.05,0.10,\ldots,0.95\}$ \citep{luiten2021hota}.
 For each $\alpha\in\mathcal{A}$, a similarity matrix is first computed frame by frame, matches with $s_{ij}<\alpha$ are set as unavailable, and then the Hungarian algorithm is used for one-to-one matching.
-Let $\mathrm{TP}_{\alpha}$, $\mathrm{FP}_{\alpha}$, and $\mathrm{FN}_{\alpha}$ be the accumulated number of matches, false positives, and false negatives over the entire sequence at threshold $\alpha$; the detection accuracy is defined as
+Let $\mathrm{TP}_{\alpha}$, $\mathrm{FP}_{\alpha}$, and $\mathrm{FN}_{\alpha}$ be the accumulated number of matches, false positives, and false negatives over $\mathcal{T}$ at threshold $\alpha$; the detection accuracy is defined as
 \begin{equation}
 \mathrm{DetA}_{\alpha}
 = \frac{\mathrm{TP}_{\alpha}}
 {\mathrm{TP}_{\alpha}+\mathrm{FP}_{\alpha}+\mathrm{FN}_{\alpha}}.
 \label{eq:deta}
 \end{equation}
+The accumulated counts are
+\begin{equation}
+\mathrm{TP}_{\alpha}=\sum_{t\in\mathcal{T}}|\mathcal{M}_{t,\alpha}|,\quad
+\mathrm{FN}_{\alpha}=\sum_{t\in\mathcal{T}}\left(|\mathcal{G}_t|-|\mathcal{M}_{t,\alpha}|\right),\quad
+\mathrm{FP}_{\alpha}=\sum_{t\in\mathcal{T}}\left(|\mathcal{P}_t|-|\mathcal{M}_{t,\alpha}|\right),
+\label{eq:hota_counts}
+\end{equation}
+where $\mathcal{M}_{t,\alpha}$ is the set of matched pairs at timestep $t$ under threshold $\alpha$.
 
-To compute association accuracy, let $\mathrm{TPA}_{\alpha}(g,p)$ be the number of frames in which ground-truth ID $g$ is matched with track ID $p$ at threshold $\alpha$.
+To compute association accuracy, let $\mathrm{TPA}_{\alpha}(g,p)$ be the number of frames in which ground-truth ID $g$ is matched with track ID $p$ at threshold $\alpha$:
+\begin{equation}
+\mathrm{TPA}_{\alpha}(g,p)
+=\sum_{t\in\mathcal{T}}\mathbf{1}\left[(g,p)\in\mathcal{M}_{t,\alpha}\right].
+\label{eq:tpa}
+\end{equation}
 A global one-to-one ID assignment is performed over the entire sequence to maximize $\sum_g \mathrm{TPA}_{\alpha}(g,p_g)$, yielding the dominant track ID $p_g$ for each ground-truth ID $g$.
 Ground-truth IDs without a global match have their association term set to 0.
-Let $L_g$ and $L_{p_g}$ be the number of frames in which ground truth $g$ and track $p_g$ appear, respectively, and let
+Let $L_g$ and $L_{p_g}$ be the number of frames in which ground truth $g$ and track $p_g$ appear, respectively.
+Note that $L_{p_g}$ includes track frames beyond the ground-truth annotation period, so $\mathrm{FPA}_{\alpha}(p_g)$ counts them as association errors.
+Let
 \begin{equation}
 \mathrm{FNA}_{\alpha}(g)=L_g-\mathrm{TPA}_{\alpha}(g,p_g),\qquad
 \mathrm{FPA}_{\alpha}(p_g)=L_{p_g}-\mathrm{TPA}_{\alpha}(g,p_g),
@@ -691,7 +938,12 @@ Finally, HOTA is
 \end{equation}
 The separately reported detection accuracy and association accuracy are the arithmetic means of $\mathrm{DetA}_{\alpha}$ and $\mathrm{AssA}_{\alpha}$ over $\mathcal{A}$, respectively.
 
-The above matching is performed frame by frame, comparing tracking results with ground truth only at the same timestamp.
+The matching is performed frame by frame at identical timestamps.
+The evaluation timesteps are the union of ground-truth and track timestamps.
+If a timestep contains ground truth but no track output, the ground truth is counted as a false negative;
+if it contains track output but no ground truth, the track output is counted as a false positive;
+track outputs beyond the last ground-truth timestamp are not truncated and are also counted as false positives.
+Unlike the original CLEAR MOT implementation, which typically evaluates only ground-truth-annotated frames, this paper includes the period after the ground-truth annotation ends.
 The global ID assignment of $\mathrm{AssA}$ is performed over the entire sequence, so HOTA measures sequence-level association consistency without introducing motion prediction or temporal window constraints.
 
 MOTA, MOTP, HOTA, DetA, AssA, and LocA are all on a percentage scale, with larger values indicating better performance.
