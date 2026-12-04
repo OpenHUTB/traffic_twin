@@ -12,7 +12,7 @@
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -85,6 +85,7 @@ class CompleteTrack:
     positions: List[np.ndarray]
     join_gap_start: float
     join_gap_end: float
+    gap_intervals: List[Tuple[float, float]]
     arrival_track: Optional[Dict] = None
     b_next_index: int = 0
 
@@ -335,6 +336,7 @@ class RollingGapManager:
             positions=positions,
             join_gap_start=join_start,
             join_gap_end=join_end,
+            gap_intervals=[(track.times[0], track.times[-1])],
             arrival_track=arrival_track,
             b_next_index=b_idx,
         )
@@ -388,6 +390,7 @@ class RollingGapManager:
                     "Velocities": velocities,
                     "JoinGapStart": complete.join_gap_start,
                     "JoinGapEnd": complete.join_gap_end,
+                    "GapIntervals": complete.gap_intervals,
                 }
             )
         return results
@@ -466,6 +469,11 @@ class RollingGapManager:
         )
         first = chain[0]
         last = chain[-1]
+        gaps = [
+            gap
+            for segment in chain
+            for gap in segment.get("GapIntervals", [])
+        ]
         return {
             "GlobalID": (
                 f"j{first['ExitJunction']}-{first['ExitTrackID']}"
@@ -483,6 +491,7 @@ class RollingGapManager:
             "Velocities": velocities,
             "JoinGapStart": first["JoinGapStart"],
             "JoinGapEnd": last["JoinGapEnd"],
+            "GapIntervals": gaps,
         }
 
     def expire(self, now: float) -> None:
@@ -564,6 +573,7 @@ class RollingGapManager:
                     s=np.zeros(times.size),
                     lateral=np.zeros(times.size),
                     track_id=track.exit_event.track_id,
+                    category=track.category,
                 )
             )
         return results

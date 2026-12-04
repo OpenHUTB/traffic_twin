@@ -79,6 +79,7 @@ class GapPrediction:
     s: np.ndarray
     lateral: np.ndarray
     track_id: str = ""
+    category: str = "vehicle"
 
     def __len__(self) -> int:
         return int(self.times.size)
