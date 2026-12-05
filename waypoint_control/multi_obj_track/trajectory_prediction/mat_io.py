@@ -299,6 +299,7 @@ def save_predictions_json(
     payload = [
         {
             "track_id": str(p.track_id),
+            "category": str(p.category),
             "corridor_id": str(p.corridor_id),
             "stage": int(p.stage),
             "t_start": float(p.t_start),
@@ -328,6 +329,7 @@ def save_predictions_mat(
     for i, p in enumerate(predictions):
         arr[0, i] = {
             "track_id": str(p.track_id),
+            "Category": str(p.category),
             "corridor_id": str(p.corridor_id),
             "stage": float(p.stage),
             "t_start": float(p.t_start),
@@ -376,10 +378,15 @@ def save_complete_json(path: Path, trajectories: Sequence[Dict]) -> None:
                 "ArrivalJunction": int(traj["ArrivalJunction"]),
                 "ExitTrackID": traj["ExitTrackID"],
                 "ArrivalTrackID": traj["ArrivalTrackID"],
+                "Category": str(traj.get("Category", "vehicle")),
                 "Stage": int(traj["Stage"]),
                 "Closed": bool(traj["Closed"]),
                 "JoinGapStart": float(traj["JoinGapStart"]),
                 "JoinGapEnd": float(traj["JoinGapEnd"]),
+                "GapIntervals": [
+                    [float(a), float(b)]
+                    for a, b in traj.get("GapIntervals", [])
+                ],
                 "Times": traj["Times"].tolist(),
                 "Positions": traj["Positions"].tolist(),
                 "Velocities": traj["Velocities"].tolist(),
@@ -399,10 +406,14 @@ def save_complete_mat(path: Path, trajectories: Sequence[Dict]) -> None:
             "ArrivalJunction": float(traj["ArrivalJunction"]),
             "ExitTrackID": traj["ExitTrackID"],
             "ArrivalTrackID": traj["ArrivalTrackID"],
+            "Category": str(traj.get("Category", "vehicle")),
             "Stage": float(traj["Stage"]),
             "Closed": float(traj["Closed"]),
             "JoinGapStart": float(traj["JoinGapStart"]),
             "JoinGapEnd": float(traj["JoinGapEnd"]),
+            "GapIntervals": np.asarray(
+                traj.get("GapIntervals", []), dtype=float
+            ).reshape(-1, 2),
             "Times": np.asarray(traj["Times"], dtype=float).reshape(1, -1),
             "Positions": np.asarray(traj["Positions"], dtype=float),
             "Velocities": np.asarray(traj["Velocities"], dtype=float),
