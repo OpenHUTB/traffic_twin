@@ -119,7 +119,8 @@
 %% Sample for unstructured abstract %%
 %%==================================%%
 
-\abstract{Time-causal online replication is essential for traffic digital twins, whose observations arrive through heterogeneous roadside sensors and V2X links.
+\abstract{
+Time-causal online replication is essential for traffic digital twins, whose observations arrive through heterogeneous roadside sensors and V2X links.
 Most existing multi-intersection twins assume complete, immediately available sequences and therefore perform batch tracking, global association and future-endpoint interpolation, producing post-hoc playback rather than a twin that uses only already-arrived data.
 This paper builds a time-causal online multi-intersection traffic digital twin.
 Edge nodes perform multimodal detection and appearance feature extraction, and the compressed results are assembled by frame at the server with explicit missing-data flags and a bounded waiting timeout.
@@ -131,7 +132,8 @@ Neither stage uses future measurements.
 The resulting trajectories are reproduced in CARLA by timestamp.
 Experiments on four maps, 20 intersections and 1200 frames show that the system maintains continuous trajectories under input noise, sensor failure and weather changes.
 The same pipeline transfers to a park scenario and a low-altitude drone scenario, where a lightweight point-cloud frontend and constant-velocity JPDA operate on LiDAR only.
-Experimental results show that the proposed system can provide a high-fidelity simulation and reproduction environment for online deployment of multi-intersection traffic digital twins, promote the development of intelligent transportation systems, and provide important support for future smart city construction.}
+Experimental results show that the proposed system can provide a high-fidelity simulation and reproduction environment for online deployment of multi-intersection traffic digital twins, promote the development of intelligent transportation systems, and provide important support for future smart city construction.
+}
 
 \keywords{traffic digital twin, time-causal online, multi-intersection multi-object tracking, JPDA, quintic prediction, V2X}
 
@@ -273,6 +275,7 @@ Building on the above scene generalization, we further extend the application ta
 Unlike ground targets, drones fly freely in 3D space, their trajectories are not constrained by road topology, and their point clouds are sparse and target sizes are small, which brings new challenges to detection and tracking.
 To this end, we deploy a LiDAR on the roof and tilt it upward toward the sky to continuously collect 3D point clouds of low-altitude drones.
 Since drones lack the fine appearance features consistent with ground targets, this experiment uses LiDAR only for drone detection and tracking.
+The camera is used only to project the tracked 3D box into a 2D box for visualization and does not contribute to 3D position estimation.
 
 Unlike ground vehicles and pedestrians, drone point clouds are sparse and small, so directly reusing PV-RCNN trained on ground targets is not appropriate.
 Therefore, the aerial branch uses a lightweight point-cloud frontend inspired by the per-frame candidate generation of Saluki.
@@ -284,6 +287,29 @@ The tracking stage uses a constant-velocity JPDA with a 6-dimensional state $[x,
 It performs prediction and update frame by frame using only current and past measurements.
 The tracker confirms and deletes tentative tracks and outputs the drone position, velocity, heading, and 3D box.
 Finally, the system reproduces the tracked drone flight trajectories in the virtual scene, achieving a twin of low-altitude drone motion trajectories.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=0.90\textwidth]{figures/2-5/fig_all.pdf}
+  \caption{Processing pipeline and 10-run results for the drone branch. (a) Acquisition, preprocessing, JPDA tracking, and visualization. (b) ADE. (c) Maximum error. (d) ADE and FDE. (e) Observed and coasted frames. (f) 2D box error. (g) Replay error CDF. All runs yield one confirmed track with zero ID switches.}
+  \label{fig:uav-flow-originals6}
+\end{figure}
+
+To verify the repeatability and tracking accuracy of the aerial branch, we collect 10 independent sequences on Town01 at 20 Hz, with 500 frames per sequence.
+Each sequence uses a different trajectory seed that perturbs the cruise altitude and maneuver parameters.
+Fig.~\ref{fig:uav-flow-originals6}(a) shows the pipeline from acquisition to trajectory.
+The rooftop LiDAR and camera acquire point clouds and images synchronously.
+After static-voxel background removal, ROI cropping, and voxel downsampling, DBSCAN generates candidate clusters, which are converted into measurements by per-frame scoring and covariance estimation and then fed into the 6-D constant-velocity JPDA tracker.
+The camera is used only to project the tracked 3D box into a 2D box for visualization and does not contribute to 3D position estimation.
+
+Fig.~\ref{fig:uav-flow-originals6}(b)--(g) reports the statistics over the 10 runs.
+All runs produce one confirmed track with 498 track records, 100\% ground-truth coverage, and zero ID switches.
+The ADE is $0.195 \pm 0.005$ m, the RMSE is $0.233 \pm 0.008$ m, and the maximum error is $0.760 \pm 0.097$ m.
+Because a distant drone returns only 1--4 LiDAR points, on average $342.1 \pm 5.4$ of the 498 frames contain a valid cluster.
+The remaining 31\% of frames are extrapolated by the constant-velocity JPDA model and marked as \texttt{observed=false}.
+These frames still produce a continuous trajectory but are excluded from the 2D box statistics.
+The 2D box center error is $5.48 \pm 0.21$ px.
+Replaying the causal trajectory with the same Drone1 in AirSim yields a mean deviation of $5.21 \pm 0.78$ mm and a 95th percentile of 18.4 mm between the replayed and tracked trajectories, confirming that the replay layer faithfully reproduces the online result.
 
 This experiment shows that the system is not limited to ground traffic targets.
 By adjusting the sensor deployment orientation, replacing the point-cloud detection frontend with a DBSCAN/Saluki frontend suitable for sparse point clouds, and reusing the JPDA tracking and CARLA reproduction pipeline, the application targets can be extended to aerial targets.
@@ -374,10 +400,12 @@ The generation and motion of pedestrians use a fixed random seed, ensuring that 
 The drone subset is used to verify the scalability of the system to aerial targets.
 The experiment deploys the LiDAR on a building roof and adjusts the pitch angle so that it faces the sky and continuously scans the low-altitude area.
 Since drones are small in images and their appearance features are unstable, this subset uses LiDAR only for detection and tracking.
-Drone targets are generated in CARLA according to a preset 3D motion model: they perform a damped random walk within a set spatial range, with velocity driven by random acceleration and constrained by a maximum speed.
-When the position crosses the boundary, the corresponding velocity component is reversed; the heading follows the horizontal velocity, and the pitch angle follows the vertical velocity.
+The camera is used only for 2D visualization and does not contribute to 3D localization.
+Drone targets follow an analytic trajectory.
+The drone takes off from the roof and climbs to about 35 m in the first 5 s, then performs a smooth 20 s 3D maneuver whose forward, lateral, and vertical components are combinations of sinusoids.
+Different random seeds perturb the cruise altitude and the maneuver frequencies and amplitudes, producing 10 independent trajectories.
 The low-altitude point clouds collected by the LiDAR are preprocessed, static background is removed and DBSCAN clustering is applied, then the clusters are tracked by JPDA to obtain continuous flight trajectories, and finally reproduced in the virtual scene.
-The operating range, maximum speed, and random seed of the drones are configurable, facilitating the repeated generation of flight trajectories at different altitudes and speeds.
+The trajectory parameters and random seed are configurable, allowing repeated generation of flight trajectories with different altitudes and maneuver patterns.
 
 The model data consist of 3D detection data and re-identification image data: the 3D detection data are used for secondary training of PV-RCNN, and the re-identification image data are used for fine-tuning ResNet-50 and fitting the PCA dimensionality reduction model.
 The 3D detection data are collected by scene: 3000 annotated point cloud frames are collected for each map, using the same synchronization mode and sensor configuration as the main dataset.
@@ -403,7 +431,7 @@ The system follows an ``edge preprocessing, frame-by-frame transmission, central
 Raw point clouds and images remain at the collection node, which completes 3D detection, 2D detection, and appearance feature extraction, and sends only detection boxes and compressed features via V2X to avoid raw data occupying link bandwidth.
 Each frame's detection results carry the frame number and intersection ID, so the server groups data from different sensors and intersections into the same frame.
 
-Each intersection collection node is equipped with seven V2X transmitters: one connected to the LiDAR processing unit and six connected to the six cameras.
+Each intersection collection node is equipped with seven V2X transmitters: one connected to the Recipe terminated with error.LiDAR processing unit and six connected to the six cameras.
 The central server is equipped with one V2X receiver.
 The transmitters are installed at fixed relative positions at the collection node.
 All devices use the same V2X channel and distinguish data sources by intersection ID.
