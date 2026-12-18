@@ -193,17 +193,40 @@ For environmental change, we conduct experiments under different weather conditi
 % 应用场景的泛化性，不仅可以在交通场景中使用，还可以在其他场景中使用，例如公园场景
 Our system can be used not only in traffic scenarios but also in other scenarios; this paper takes a park scenario as an example.
 To verify the generalization of the system, we deploy it in a park scenario and test its operational feasibility in a non-traffic scene.
-We select a large flat area on the Town01 map to simulate the activity area in the center of a park.
-One LiDAR, six cameras, and one V2X device are placed at the center of the scene.
+We select a flat grassy area in the Town05 map as the activity area in the center of a park.
+One LiDAR, six cameras, and one V2X device are deployed at the center of the scene.
 The six cameras are arranged uniformly in a ring around the LiDAR, jointly covering a $360^\circ$ omnidirectional field of view, simulating a surveillance point in the center of the park.
-Twenty pedestrian targets are randomly generated in the scene to simulate crowd activity in a park.
-Pedestrians move randomly within the park, with randomly generated direction and speed, simulating crowd activity in a real park.
+Twelve pedestrians are randomly generated in the scene. Each pedestrian randomly selects a start point and a destination within the grassy area and walks continuously with a random direction and speed; after reaching the destination, a new destination is selected, simulating the free activity of a crowd in a park.
 The LiDAR and cameras continuously collect point cloud and image data in the scene, which are preprocessed and transmitted to the central server via the V2X device.
 The server processes the data to achieve pedestrian detection, tracking, and twin reproduction.
+To examine repeatability, we independently generate 10 runs using 10 different random seeds, with 500 frames (25 s) per run, while keeping the tracking and reproduction pipeline and parameters unchanged.
 
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/2-4/fig_all_town05.pdf}
+  \caption{Trajectory-level evaluation results of 10 repeated runs in the park scenario (Town05).
+(a) TrackADE and TrackFDE per run.
+(b) Empirical cumulative distribution (ECDF) of matched-point position errors (dark line: pooled; light lines: individual runs).
+(c) Matched-point error over time (median and interquartile range).
+(d) Per-run distribution of per-track ADE.
+(e) Coverage, point-level match rate (MatchRate), and track match rate (TMR) per run.
+(f) Matched and unmatched trajectory points per run.
+(g) Coverage distribution over all tracks; the vertical line marks the 80\% coverage threshold used by TMR.
+(h) P50, P90, and P95 quantiles of matched-point error per run.
+Each run contains 500 frames and 12 pedestrians.}
+  \label{fig:town05-park-results}
+\end{figure}
 
-% 实验结果及描述
-Experiments show that the system can be transferred to non-traffic scenarios such as parks and operate normally by only adjusting the sensor deployment, without modifying the core tracking and reproduction pipeline, verifying good scene generalization and application feasibility.
+Fig.~\ref{fig:town05-park-results} reports the trajectory-level results of the 10 repeated runs.
+Across the 10 runs, about 560 confirmed tracks are obtained, of which 559 contain at least one matched point.
+Among about 59,000 trajectory points, about 56,500 points are successfully matched, giving an overall point-level match rate of 95.9\%.
+Averaged over 10 runs, the trajectory-level mean displacement error (TrackADE) is $0.0675 \pm 0.0055$ m (0.058--0.075 m across runs), and the trajectory-level final displacement error (TrackFDE) is $0.192 \pm 0.033$ m.
+The coverage is $93.7\% \pm 3.6\%$, the point-level match rate (MR) is $96.0\% \pm 1.7\%$, and the track match rate (TMR) is $90.3\% \pm 7.8\%$.
+For all matched points, the median position error is 0.038 m, and the P90 and P95 quantiles are 0.181 m and 0.267 m, respectively (Fig.~\ref{fig:town05-park-results}b and h).
+The matched-point error remains low over time: the median error at most time steps stays around 0.03--0.05 m and increases only briefly during a few crowd-crossing or occlusion periods, accompanied by a wider interquartile range (Fig.~\ref{fig:town05-park-results}c).
+The median per-track ADE is about 0.06 m, and the ADE of the vast majority of tracks is within 0.15 m (Fig.~\ref{fig:town05-park-results}d).
+Among all 560 confirmed tracks, 503 tracks have a coverage of at least 80\%, and 333 tracks reach 100\% coverage (Fig.~\ref{fig:town05-park-results}g).
+These results show that, without modifying the core tracking and reproduction pipeline and only adjusting the sensor deployment, the system can stably track randomly moving pedestrians in a park scenario while maintaining centimeter-level trajectory localization accuracy and high trajectory completeness, verifying good scene generalization and application feasibility.
 This transferability also lays the foundation for extending the system to more complex application scenarios such as low-altitude drones.
 
 \subsection{Scalability to aerial targets}
