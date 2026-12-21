@@ -140,7 +140,7 @@ Finally, the system smooths and denoises the associated trajectories and uses a 
 We conducted experiments on four different maps to test the effectiveness of the system.
 Town01 and Town10 are maps included in the CARLA simulator; both have standard road topologies, spatial separation for mixed pedestrian and vehicle traffic, and complete 3D environments containing buildings and traffic facilities.
 HutbCarlaCity and Zhongdian are maps we built based on real-world road networks and appearances; the former represents Hunan University of Technology and Business and its surroundings, and the latter represents the Changsha Zhongdian Software Park and its surroundings.
-We evaluate each map over 10 rounds (random seeds 4000--4009); each round contains 500 frames (25 s at 20 Hz) recorded at the five intersections, and the five intersections in the same round share the same global traffic scene. This yields 50 intersection-runs per map, and the overall average over these runs represents the final result on that map. For compactness, Town10 denotes Town10HD\_Opt and Hutb denotes HutbCarlaCity in the following figures.
+We ran 2400 frames per map (about 2 min, the duration of one traffic cycle at the intersection) and used the overall average of the five intersections on that map to represent the final result. For compactness, Town10 denotes Town10HD\_Opt and Hutb denotes HutbCarlaCity in the following figures.
 Tracking accuracy is evaluated with Multiple Object Tracking Accuracy (MOTA, detection and ID preservation), Multiple Object Tracking Precision (MOTP, localization after matching), and Higher Order Tracking Accuracy (HOTA, separate evaluation of detection and association).
 The detection accuracy (Detection Accuracy, DetA), association accuracy (Association Accuracy, AssA), and localization accuracy (Localization Accuracy, LocA) components of HOTA are also reported.
  Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
@@ -661,7 +661,7 @@ The state estimate of track $i$ is the weighted sum of the predicted value and t
 \end{equation}
 where $m_k$ is the number of measurements at frame $k$, $\hat{\mathbf{x}}_{k\mid k}^{i,j}$ is the state of track $i$ updated with measurement $j$, and $\beta_{i0}$ is the probability that track $i$ is not associated with any measurement.
 The covariance is updated with the same weights.
-To suppress the combinatorial growth of joint events, this paper uses $k$-best JPDA, retaining at most $k=50$ feasible joint events per association cluster, with a maximum of 500 tracks.
+To suppress the combinatorial growth of joint events, this paper uses $k$-best JPDA, retaining at most $k=50$ feasible joint events per association cluster, with a maximum of 2400 tracks.
 
 Track initiation and termination use the \texttt{Integrated} track logic.
 For measurements not assigned to existing tracks, the tracker initializes tentative tracks according to the new target birth density; a tentative track that continuously receives associations in consecutive frames and whose accumulated track score exceeds the confirmation threshold $T_c$ becomes a confirmed track.
@@ -704,7 +704,7 @@ where $\boldsymbol{\theta}=(P_{\mathrm{D}},\lambda_{\mathrm{c}},\lambda_{\mathrm
 MOTA is computed with the CLEAR MOT (Classification of Events, Activities and Relationships Multi-Object Tracking) matching framework using a Euclidean distance scale of 2 m and a similarity threshold of 0.5 \citep{bernardin2008clearmot}.
 The evaluation timesteps are the union of ground-truth and track timestamps, and track outputs beyond the ground-truth annotation period are counted as false positives.
 Its definition is given in Section~\ref{sec:metrics}.
-The maximum number of objective function evaluations is 100 for each intersection and each target type, and the maximum number of tracks is fixed at 500.
+The maximum number of objective function evaluations is 100 for each intersection and each target type, and the maximum number of tracks is fixed at 2400.
 To suppress the combinatorial growth of joint association events, at most 50 feasible joint events are retained per association cluster, i.e., k-best JPDA with $k=50$.
 The optimized parameters are kept fixed during tracking and are not adaptively adjusted frame by frame; the system loads the corresponding configuration by map and intersection ID.
 Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} in the Appendix list the vehicle and pedestrian parameters for the 20 intersections, respectively.
