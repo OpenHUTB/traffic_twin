@@ -140,10 +140,33 @@ Finally, the system smooths and denoises the associated trajectories and uses a 
 We conducted experiments on four different maps to test the effectiveness of the system.
 Town01 and Town10 are maps included in the CARLA simulator; both have standard road topologies, spatial separation for mixed pedestrian and vehicle traffic, and complete 3D environments containing buildings and traffic facilities.
 HutbCarlaCity and Zhongdian are maps we built based on real-world road networks and appearances; the former represents Hunan University of Technology and Business and its surroundings, and the latter represents the Changsha Zhongdian Software Park and its surroundings.
-We ran 2400 frames per map (about 2 min, the duration of one traffic cycle at the intersection) and used the overall average of the five intersections on that map to represent the final result.
+We ran 2400 frames per map (about 2 min, the duration of one traffic cycle at the intersection) and used the overall average of the five intersections on that map to represent the final result. For compactness, Town10 denotes Town10HD\_Opt and Hutb denotes HutbCarlaCity in the following figures.
 Tracking accuracy is evaluated with Multiple Object Tracking Accuracy (MOTA, detection and ID preservation), Multiple Object Tracking Precision (MOTP, localization after matching), and Higher Order Tracking Accuracy (HOTA, separate evaluation of detection and association).
 The detection accuracy (Detection Accuracy, DetA), association accuracy (Association Accuracy, AssA), and localization accuracy (Localization Accuracy, LocA) components of HOTA are also reported.
-Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
+ Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/2-1/fig_all_trajectory.pdf}
+  \caption{Trajectory-level evaluation of all complete trajectories over 10 rounds on four maps.
+(a) Overall ADE and FDE (grouped bars; mean $\pm$ standard deviation over 10 rounds).
+(b) Trajectory completeness in terms of MatchRate, Coverage, and TMR.
+(c) Track-ADE by category for vehicles and pedestrians.
+(d) MatchRate by category for vehicles and pedestrians.
+(e) Per-round Track-ADE versus MatchRate; each small marker is one round and the large marker denotes the mean of the 10 rounds.
+(f) P50, P90, and P95 percentiles of the matched-point error.
+The complete-trajectory set includes all cross-junction matched complete trajectories and all unmatched junction-local trajectories from the five intersections.}
+  \label{fig:recollect-trajectory-results}
+\end{figure}
+
+Figure~\ref{fig:recollect-trajectory-results} reports the trajectory-level results on the four maps.
+Across the 10 rounds, the evaluated complete-trajectory set contains on average 1027.2 trajectories per round in Town01, 1787.7 in Town10, 570.2 in Hutb, and 1011.9 in Zhongdian.
+The mean overall ADE/FDE are 0.155/0.232 m in Town01, 0.178/0.244 m in Town10, 0.128/0.189 m in Hutb, and 0.130/0.191 m in Zhongdian (Fig.~\ref{fig:recollect-trajectory-results}a).
+The point-level MatchRate is 84.8\%, 61.0\%, 95.5\%, and 92.2\%, while the track match rate (TMR) is 93.7\%, 79.6\%, 93.0\%, and 91.9\%, respectively; the corresponding Coverage values are 96.2\%, 87.9\%, 95.9\%, and 95.4\% (Fig.~\ref{fig:recollect-trajectory-results}b).
+By category, the vehicle Track-ADE is 0.401, 0.368, 0.312, and 0.238 m, compared with 0.110, 0.136, 0.090, and 0.098 m for pedestrians (Fig.~\ref{fig:recollect-trajectory-results}c); the vehicle MatchRate is 66.1\%, 57.3\%, 96.1\%, and 98.4\%, whereas the pedestrian MatchRate is 93.3\%, 62.9\%, 94.5\%, and 79.3\% (Fig.~\ref{fig:recollect-trajectory-results}d).
+In the per-round scatter plot (Fig.~\ref{fig:recollect-trajectory-results}e), Town10 occupies the lower-MatchRate region (about 55--65\%) with Track-ADE between 0.13 and 0.24 m, Town01 remains around 81--89\% MatchRate, and Hutb and Zhongdian mostly stay above 88\% MatchRate with Track-ADE below 0.20 m in most rounds.
+The median matched-point error P50 ranges from 0.043 to 0.074 m, whereas P95 is 0.422 and 0.435 m in Hutb and Zhongdian but rises to 0.709 and 0.769 m in Town01 and Town10, indicating heavier error tails on the two CARLA maps (Fig.~\ref{fig:recollect-trajectory-results}f).
+These results show that the system maintains decimeter-level overall trajectory error and high trajectory completeness across all four maps, while the lower MatchRate and TMR of Town10 indicate that association continuity in dense traffic remains the main source of trajectory errors.
 
 \subsection{Trajectory tracking via multi-modal fusion}
 % 具体介绍轨迹的跟踪，如何通过点云与图片得到轨迹，实验的设计与实现
@@ -168,7 +191,35 @@ The details are given in Section~\ref{sec:cross_intersection}.
 Finally, the A segment, blind-zone segment, and B segment are concatenated into a complete cross-intersection trajectory, which drives the CARLA reproduction by timestamp; the reproduction method is given in Section~\ref{sec:reproduction}.
 
 Experiments are conducted on four maps and 20 intersections.
-Single-intersection tracking accuracy is evaluated with MOTA, MOTP, and HOTA; the cross-intersection module outputs association logs, stage-1/stage-2 predictions, and complete trajectories, which are used to examine association correctness, trajectory seam distances, and the spatio-temporal consistency of CARLA reproduction.
+ Single-intersection tracking accuracy is evaluated with MOTA, MOTP, and HOTA; the cross-intersection module outputs association logs, stage-1/stage-2 predictions, and complete trajectories, which are used to examine association correctness, trajectory seam distances, and the spatio-temporal consistency of CARLA reproduction.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/2-2/fig_all_tracking.pdf}
+  \caption{Intra-intersection tracking evaluation on four maps (4 maps $\times$ 10 rounds $\times$ 5 intersections = 200 intersection-runs).
+(a) MOTA, MOTP, and HOTA combined in one plot; color denotes vehicle/person and line style and marker distinguish metrics.
+(b) HOTA components DetA, AssA, and LocA for vehicles and pedestrians.
+(c) MT/PT/ML (mostly tracked, partially tracked, mostly lost) trajectory fractions.
+(d) FP and FN shown with a dual-axis mixed chart (bars: FP, left axis; lines: FN, right axis).
+(e) Recall and Precision.
+(f) False track rate (false tracks per frame).
+(g) ID switches and fragmentations (bars: ID switches; lines: fragmentations).
+(h) Distribution of true positives per intersection-run.
+Vehicle and pedestrian results are plotted together in every panel; means and error bars (or distributions) summarize 50 intersection-runs per map.}
+  \label{fig:recollect-tracking-results}
+\end{figure}
+
+Figure~\ref{fig:recollect-tracking-results} reports the intra-intersection tracking results averaged over 50 intersection-runs per map (10 rounds $\times$ 5 intersections).
+For vehicles, the MOTA/MOTP/HOTA values are 82.99/90.87/74.89 in Town01, 68.22/89.70/68.99 in Town10, 87.38/94.00/71.74 in Hutb, and 88.25/94.10/66.75 in Zhongdian; for pedestrians, the corresponding values are 80.19/97.27/58.12, 49.18/96.12/43.58, 68.56/96.98/45.17, and 48.56/97.00/33.18 (Fig.~\ref{fig:recollect-tracking-results}a).
+MOTP remains between 89.70\% and 97.27\% for both categories, showing that matched targets are localized accurately, while the HOTA gap originates mainly from detection and association.
+For vehicles, the HOTA components DetA, AssA, and LocA range over 69.98--85.44\%, 52.71--72.51\%, and 90.52--94.41\%, respectively; for pedestrians, they range over 55.89--80.09\%, 20.33--42.36\%, and 95.28--97.68\% (Fig.~\ref{fig:recollect-tracking-results}b).
+The pedestrian association accuracy is thus the main bottleneck, especially in Zhongdian where AssA is only 20.33\%.
+The MT/PT/ML statistics further show this difference: vehicles achieve 84.80--91.76\% MT with at most 1.80\% ML, whereas pedestrians achieve only 33.61--69.16\% MT, 28.71--61.33\% PT, and 2.13--8.11\% ML (Fig.~\ref{fig:recollect-tracking-results}c).
+Vehicle Recall and Precision are 91.20--95.49\% and 81.93--98.74\%, while pedestrian Recall and Precision are 63.74--82.17\% and 75.68--99.09\% (Fig.~\ref{fig:recollect-tracking-results}e).
+The false track rate is 0.08--1.16 false tracks per frame for vehicles and 0.03--3.36 for pedestrians, with Town10 showing the largest rates for both categories (Fig.~\ref{fig:recollect-tracking-results}f).
+In addition, vehicle ID switches and fragmentations are 13.14--59.40 and 6.14--13.96 per run, whereas pedestrian ID switches and fragmentations reach 27.78--67.86 and 32.94--111.60 (Fig.~\ref{fig:recollect-tracking-results}g); Zhongdian has the highest vehicle ID switches (59.40) and Town10 has the highest pedestrian fragmentations (111.60).
+The FP/FN dual-axis plot and TP distribution in Fig.~\ref{fig:recollect-tracking-results}d and h show consistent trends: Town10 has the largest FP counts for both vehicles (581.60) and pedestrians (1681.48), while Hutb has the lowest pedestrian FP (17.10), and the TP distributions shift toward larger values in Town10 and Hutb for pedestrians.
+Overall, vehicle tracking is consistently more accurate and stable than pedestrian tracking; the main limitations are pedestrian association continuity, false positives in Town10, and identity preservation in Zhongdian.
 
 \subsection{Robustness under degraded conditions}
 % 消融实验，环境对系统的影响
@@ -610,7 +661,7 @@ The state estimate of track $i$ is the weighted sum of the predicted value and t
 \end{equation}
 where $m_k$ is the number of measurements at frame $k$, $\hat{\mathbf{x}}_{k\mid k}^{i,j}$ is the state of track $i$ updated with measurement $j$, and $\beta_{i0}$ is the probability that track $i$ is not associated with any measurement.
 The covariance is updated with the same weights.
-To suppress the combinatorial growth of joint events, this paper uses $k$-best JPDA, retaining at most $k=50$ feasible joint events per association cluster, with a maximum of 500 tracks.
+To suppress the combinatorial growth of joint events, this paper uses $k$-best JPDA, retaining at most $k=50$ feasible joint events per association cluster, with a maximum of 2400 tracks.
 
 Track initiation and termination use the \texttt{Integrated} track logic.
 For measurements not assigned to existing tracks, the tracker initializes tentative tracks according to the new target birth density; a tentative track that continuously receives associations in consecutive frames and whose accumulated track score exceeds the confirmation threshold $T_c$ becomes a confirmed track.
@@ -653,7 +704,7 @@ where $\boldsymbol{\theta}=(P_{\mathrm{D}},\lambda_{\mathrm{c}},\lambda_{\mathrm
 MOTA is computed with the CLEAR MOT (Classification of Events, Activities and Relationships Multi-Object Tracking) matching framework using a Euclidean distance scale of 2 m and a similarity threshold of 0.5 \citep{bernardin2008clearmot}.
 The evaluation timesteps are the union of ground-truth and track timestamps, and track outputs beyond the ground-truth annotation period are counted as false positives.
 Its definition is given in Section~\ref{sec:metrics}.
-The maximum number of objective function evaluations is 100 for each intersection and each target type, and the maximum number of tracks is fixed at 500.
+The maximum number of objective function evaluations is 100 for each intersection and each target type, and the maximum number of tracks is fixed at 2400.
 To suppress the combinatorial growth of joint association events, at most 50 feasible joint events are retained per association cluster, i.e., k-best JPDA with $k=50$.
 The optimized parameters are kept fixed during tracking and are not adaptively adjusted frame by frame; the system loads the corresponding configuration by map and intersection ID.
 Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} in the Appendix list the vehicle and pedestrian parameters for the 20 intersections, respectively.
