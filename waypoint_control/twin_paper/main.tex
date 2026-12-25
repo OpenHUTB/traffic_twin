@@ -222,23 +222,47 @@ The FP/FN dual-axis plot and TP distribution in Fig.~\ref{fig:recollect-tracking
 Overall, vehicle tracking is consistently more accurate and stable than pedestrian tracking; the main limitations are pedestrian association continuity, false positives in Town10, and identity preservation in Zhongdian.
 
 \subsection{Robustness under degraded conditions}
-% 消融实验，环境对系统的影响
-% 有无跨路口关联，不同有效检测范围
-Previous experiments were conducted under ideal conditions; however, real environments contain many uncertainties such as sensor noise and weather changes.
-To verify the reliability of the system under non-ideal conditions, we design robustness experiments from three dimensions---input disturbance, sensor failure, and environmental change---to evaluate performance under degraded conditions.
 
-For input disturbance, we add Gaussian noise to images and raw point cloud data to simulate measurement errors of sensors in real environments.
-The experiment uses a single-factor controlled variable method, changing only the intensity of one type of noise at a time while keeping other conditions unchanged.
-To characterize the continuous degradation of performance with noise intensity, we set an increasing gradient for each noise type, covering the full range from negligible disturbance to system failure.
-Since noise is a random process, noise sequences differ across repeated runs at the same intensity.
-To ensure reproducibility and eliminate the influence of randomness on conclusions, we use a fixed random seed and repeat each noise level three times, taking the final mean as the representative result.
+To evaluate the contribution of individual modules and the reliability of the system under non-ideal conditions, we conduct three complementary ablation experiments: module ablation, system-environment ablation, and physical-environment ablation.
+Unless otherwise stated, each configuration is evaluated on the same five intersections and three random seeds (rounds 0--2), and all metrics are computed on complete trajectories over all target categories in the overall region; error bars denote the standard deviation over three rounds.
+Figure~\ref{fig:ablation-results} summarizes the three experiments in a unified layout: the three columns report complete-trajectory accuracy (Track-ADE/Track-FDE), completeness (Track-MatchRate/Track-Coverage), and tail error (P90/P95), respectively.
 
-For sensor failure, we simulate the failure state by turning off the corresponding sensor and observe system performance when data from that sensor are missing.
-We gradually turn off 1 to 6 cameras to test the effective limit.
-We turn off the LiDAR to test system performance when relying solely on camera data.
-We simultaneously turn off the LiDAR and some cameras to test robustness when multiple sensor types fail at the same time.
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.88\textwidth, trim=0 0 0 58, clip]{figures/2-3/all.pdf}
+\caption{Robustness and ablation results of the system.
+(a--c) Module ablation for ReID feature variants (full, no-feature, shuffled, and 32/16/8-dimensional features) on Town01 and Town10, evaluated on cross-junction matched trajectories: (a) Track-ADE versus Track-FDE scatter, (b) Track-MatchRate and Track-Coverage, and (c) P90-to-P95 error ranges.
+(d--f) System-environment ablation for the baseline and twelve degradation variants (camera off, LiDAR drop, LiDAR noise, V2X packet drop, and clutter) on Town01 and Hutb, evaluated on all complete trajectories: (d) accuracy change relative to the baseline, (e) MatchRate and Coverage, and (f) P90 versus P95 scatter.
+(g--i) Physical-environment ablation for sunny, rainy, foggy, and night conditions on Town01 and Hutb: (g) paired Track-ADE/Track-FDE change relative to the sunny baseline, (h) MatchRate and Coverage, and (i) P90/P95 error with $\pm$SD bands.
+All results use three rounds and all target categories in the overall region.}
+  \label{fig:ablation-results}
+\end{figure}
 
-For environmental change, we conduct experiments under different weather conditions, including sunny, rainy, foggy, and nighttime.
+For module ablation, we compare appearance-feature variants in the cross-junction association module, including the full 64-dimensional feature (Full), removing appearance features (No feature), randomly shuffling features among same-category targets (Shuffle), and retaining the first 32, 16, or 8 dimensions.
+The ReID ablation replays cross-junction association on the tracked trajectories and evaluates the resulting matched cross-junction trajectories; its absolute values therefore serve controlled comparisons among variants rather than one-to-one comparison with the all-complete panels in Fig.~\ref{fig:ablation-results}d--i.
+The Full feature setting yields on average 9.7 and 32.3 matched trajectories on Town01 and Town10, respectively, whereas No feature yields 13.0 and 50.0, Shuffle yields 9.0 and 32.0, and Dim 8 yields 12.7 and 46.7.
+The complete-trajectory results are non-monotonic across variants (Fig.~\ref{fig:ablation-results}a--c).
+For example, Full achieves Track-ADE/Track-FDE of 0.694/1.882 m in Town01 and 0.554/1.032 m in Town10, whereas No feature gives 0.589/1.457 m and 0.589/1.073 m, Shuffle gives 0.615/1.523 m and 0.503/0.976 m, and Dim 16 gives 0.646/1.414 m and 0.586/1.095 m.
+MatchRate and Coverage are also variant-dependent: Full obtains 17.8\%/45.6\% in Town01 and 15.3\%/42.4\% in Town10, while Shuffle reaches 19.4\%/50.7\% and 19.4\%/48.0\%.
+The tail errors vary within a narrower range, with P95 around 2.28--2.34 m in Town01 and 2.04--2.24 m in Town10.
+These results indicate that the current fixed appearance-feature thresholds (0.35 for vehicles and 0.55 for pedestrians) are conservative: feature gating reduces the number of matched pairs, while lower-dimensional or shuffled features can increase the number of associations in some maps without a consistent monotonic change in geometric accuracy.
+Thus, the ReID module is not simply redundant; its benefit depends on feature reliability and threshold calibration, and the association precision should be improved before drawing a stronger conclusion from complete-trajectory accuracy.
+
+For system-environment ablation, we vary sensor and communication conditions on Town01 and Hutb, covering camera failure, LiDAR detection drop, LiDAR localization noise, V2X packet drop, and clutter (13 configurations including the baseline; \texttt{lidar\_only} and \texttt{camera\_off\_6} give identical results and are merged into the camera-off setting).
+Camera failure has a negligible effect on complete-trajectory metrics: shutting down 2, 4, or 6 cameras changes Track-ADE by less than 0.003 m in Town01 and leaves Town01/Hutb baseline values essentially unchanged (0.146 m/0.180 m), confirming that the current tracking pipeline is LiDAR-dominated.
+LiDAR noise produces the largest accuracy degradation: with 0.1 m and 0.2 m noise, Track-ADE rises from 0.146 m to 0.177 m and 0.233 m in Town01, and from 0.180 m to 0.211 m and 0.262 m in Hutb; Track-FDE rises from 0.224 m to 0.252 m and 0.311 m in Town01, and from 0.212 m to 0.244 m and 0.296 m in Hutb (Fig.~\ref{fig:ablation-results}d).
+Clutter increases Track-ADE by about 10\%--14\% and reduces MatchRate by about 1.5 percentage points, while LiDAR drop and V2X packet drop trace nearly identical curves because both remove LiDAR/camera detections.
+For the surviving complete trajectories, LiDAR drop and V2X drop only moderately change Track-ADE/FDE (e.g., Town01 Track-ADE changes from 0.146 m to 0.168 m at 30\% drop), while MatchRate and Coverage slightly increase, reflecting shrinkage and fragmentation of the surviving trajectory set rather than improved sensing.
+Completeness remains high under all system perturbations, with MatchRate and Coverage mostly between 91\% and 99\% (Fig.~\ref{fig:ablation-results}e).
+In terms of tail error, 30\% LiDAR drop increases Town01 P95 from 0.560 m to 0.710 m and P90 from 0.288 m to 0.337 m, and 0.2 m LiDAR noise raises P90 on both maps (Fig.~\ref{fig:ablation-results}f); the remaining variants stay closer to the baseline in the P90--P95 plane.
+
+For physical-environment ablation, we evaluate sunny, rainy, foggy, and night conditions on Town01 and Hutb (Fig.~\ref{fig:ablation-results}g--i).
+Track-ADE/Track-FDE changes from sunny to rainy, foggy, and night conditions are 0.146/0.224 m to 0.180/0.259 m, 0.160/0.236 m, and 0.176/0.270 m in Town01, and 0.180/0.212 m to 0.180/0.210 m, 0.185/0.222 m, and 0.170/0.198 m in Hutb.
+These differences are small and largely within the round-to-round dispersion; Track-MatchRate remains 92.1\%--93.7\% and Track-Coverage remains 95.5\%--96.2\%, indicating that trajectory completeness is robust to weather changes.
+Tail error is more sensitive: Town01 P95 increases from 0.560 m in sunny conditions to 0.640, 0.786, and 0.792 m under rain, fog, and night, respectively, while Hutb P95 changes from 0.446 m to 0.479, 0.695, and 0.418 m.
+The P90 changes are smaller (0.288--0.366 m in Town01 and 0.275--0.347 m in Hutb), so weather mainly affects the long-tail error rather than the mean geometric accuracy.
+Night conditions on Hutb are close to sunny conditions because the LiDAR is an active sensor unaffected by illumination and the RGB camera contributes little to the final complete-trajectory metrics; fog produces the most visible tail degradation on Hutb.
+Overall, the three ablations show that the system remains stable under camera failure and most weather conditions, while LiDAR measurement noise, severe LiDAR detection loss, and the long-tail errors under fog/night deserve the most attention.
 
 \subsection{Generalization to non-traffic scenarios}
 % 应用场景的泛化性，不仅可以在交通场景中使用，还可以在其他场景中使用，例如公园场景
