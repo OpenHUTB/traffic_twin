@@ -128,44 +128,67 @@ Complete trajectories are used only for offline evaluation and visualization.
 % 介绍我们这个孪生系统的组成结构，系统运行流程
 % 总的实验，各场景下总体实验结果，只写具有代表性的参数，例如MOTA等
 % 展示基本功能效果(人车孪生效果)
-The system consists of data collection nodes deployed at five major intersections per map (each equipped with one LiDAR, six cameras, and seven V2X devices) and a centralized server (equipped with one V2X device and the CARLA reproduction platform).
-It adopts an operating mechanism of ``collect and transmit on the fly, online inference, and streaming reproduction.''
-During operation, each collection node first captures point clouds and images.
-After preprocessing with Point-Voxel Region-based Convolutional Neural Network (PV-RCNN), You Only Look Once version 8 (YOLOv8), and Residual Network with 50 layers (ResNet-50) to extract 3D and 2D bounding boxes and appearance feature vectors of targets, the data are transmitted to the server via V2X.
-After receiving the data, the server sequentially performs single-intersection multi-object tracking with JPDA.
-When a target leaves an intersection, it enters a disappearance pool and a stage-1 quintic polynomial is solved immediately from the road corridor and the exit state.
-When the target is confirmed at an adjacent intersection, incremental cross-intersection association is performed and the stage-2 trajectory is re-solved with the observed arrival state.
-Finally, the system smooths and denoises the associated trajectories and uses a vector-velocity driving strategy based on adjacent sampled frames to control targets to move in piecewise constant-speed straight lines, thereby reproducing spatio-temporally consistent twin trajectories in the CARLA virtual scene with high precision.
+The system consists of data collection nodes deployed at five major intersections per map (J1--J5 in Fig.~\ref{fig:recollect-trajectory-results}b), each equipped with one LiDAR, six cameras, and seven V2X devices, and a centralized server equipped with one V2X device and the CARLA reproduction platform.
+At each intersection, one LiDAR is placed at the junction center, and six RGB cameras are oriented toward the front, back, left, right, front-left, and front-right directions (Fig.~\ref{fig:recollect-trajectory-results}b).
+Fig.~\ref{fig:recollect-trajectory-results}a shows the time-causal workflow of the system, and the trajectory overlays on both sides are schematic illustrations of junction observations and completed trajectories.
+The system adopts an operating mechanism of ``collect and transmit on the fly, online inference, and streaming reproduction.''
+During operation, each collection node first captures point clouds and RGB images.
+At the edge, Point-Voxel Region-based Convolutional Neural Network (PV-RCNN) and You Only Look Once version 8 (YOLOv8) produce 3D and 2D bounding boxes, respectively, and Residual Network with 50 layers (ResNet-50) extracts appearance features that are compressed by principal component analysis (PCA) (Fig.~\ref{fig:recollect-trajectory-results}a).
+The preprocessed data are then transmitted to the server via V2X.
+After receiving the data, the server sequentially performs single-intersection multi-object tracking with JPDA/EKF.
+When a target leaves an intersection, it enters a disappearance pool and a stage-1 blind-zone trajectory is predicted immediately from the CARLA road corridor and the exit state through a rolling quintic fit (``Predict on exit'' in Fig.~\ref{fig:recollect-trajectory-results}a).
+When the target is confirmed at an adjacent intersection, incremental cross-junction association is performed and the stage-2 trajectory is refined with the confirmed arrival state (``Refine on arrival'' in Fig.~\ref{fig:recollect-trajectory-results}a).
+Finally, the system smooths and denoises the associated trajectories and applies a velocity control strategy based on adjacent sampled frames to drive timed trajectories along piecewise constant-speed straight lines, thereby reproducing spatio-temporally consistent twin trajectories in the CARLA virtual scene with high precision (Fig.~\ref{fig:recollect-trajectory-results}a).
 
 We conducted experiments on four different maps to test the effectiveness of the system.
-Town01 and Town10 are maps included in the CARLA simulator; both have standard road topologies, spatial separation for mixed pedestrian and vehicle traffic, and complete 3D environments containing buildings and traffic facilities.
-HutbCarlaCity and Zhongdian are maps we built based on real-world road networks and appearances; the former represents Hunan University of Technology and Business and its surroundings, and the latter represents the Changsha Zhongdian Software Park and its surroundings.
-We ran 2400 frames per map (about 2 min, the duration of one traffic cycle at the intersection) and used the overall average of the five intersections on that map to represent the final result. For compactness, Town10 denotes Town10HD\_Opt and Hutb denotes HutbCarlaCity in the following figures.
-Tracking accuracy is evaluated with Multiple Object Tracking Accuracy (MOTA, detection and ID preservation), Multiple Object Tracking Precision (MOTP, localization after matching), and Higher Order Tracking Accuracy (HOTA, separate evaluation of detection and association).
-The detection accuracy (Detection Accuracy, DetA), association accuracy (Association Accuracy, AssA), and localization accuracy (Localization Accuracy, LocA) components of HOTA are also reported.
- Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
+Each map has five observed intersections (J1--J5, Fig.~\ref{fig:recollect-trajectory-results}b).
+Town01 and Town10 are maps included in the CARLA simulator.
+Both have standard road topologies, spatial separation for mixed pedestrian and vehicle traffic, and complete 3D environments containing buildings and traffic facilities.
+HutbCarlaCity and Zhongdian are maps we built based on real-world road networks and appearances.
+The former represents Hunan University of Technology and Business and its surroundings, and the latter represents the Changsha Zhongdian Software Park and its surroundings.
+The main experiments consist of ten rounds per map, each running 2400 frames (about 2 min, the duration of one traffic cycle at the intersection), and the overall average of the five intersections on that map represents the final result.
+The trajectory-level statistics in Fig.~\ref{fig:recollect-trajectory-results}(c)--(h) are computed over these ten rounds of the main experiment.
+The five intersections of the same map in the same round share the same traffic scene.
+For compactness, Town10 denotes Town10HD\_Opt and Hutb denotes HutbCarlaCity in the following figures.
+The trajectory-level evaluation includes both cross-junction matched complete trajectories and unmatched junction-local trajectories that do not participate in stitching, and local tracks that have already been stitched are not counted again.
+Overall accuracy is evaluated with ADE and FDE, trajectory completeness with point-level MatchRate, Coverage, and trajectory match rate (TMR), and matched-point error tails with the P50, P90, and P95 percentiles.
+Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
 
 \begin{figure}[!htbp]
   \centering
-  \includegraphics[width=0.85\textwidth]{figures/2-1/fig_all_trajectory.pdf}
-  \caption{Trajectory-level evaluation of all complete trajectories over 10 rounds on four maps.
-(a) Overall ADE and FDE (grouped bars; mean $\pm$ standard deviation over 10 rounds).
-(b) Trajectory completeness in terms of MatchRate, Coverage, and TMR.
-(c) Track-ADE by category for vehicles and pedestrians.
-(d) MatchRate by category for vehicles and pedestrians.
-(e) Per-round Track-ADE versus MatchRate; each small marker is one round and the large marker denotes the mean of the 10 rounds.
-(f) P50, P90, and P95 percentiles of the matched-point error.
+  \includegraphics[width=0.85\textwidth]{figures/2-1/fig1.pdf}
+  \caption{System architecture and trajectory evaluation.
+(a) Time-causal inference chain, reproduction, and trajectory illustration of the twin system.
+(b) Sensor deployment at five intersections (J1--J5) and the sensor layout at J1 (one LiDAR and six directional RGB cameras).
+(c) Overall ADE and FDE (mean $\pm$ standard deviation over 10 rounds).
+(d) Point-level MatchRate (MR), Coverage (Cov.), and trajectory match rate (TMR) (mean $\pm$ standard deviation over 10 rounds).
+(e) Per-round Track-ADE box plots and scatter points by category.
+One point is plotted per round, the box shows the interquartile range, and the numbers denote medians.
+(f) Point-level MatchRate by category.
+Thin lines pair the vehicle and pedestrian values of the same round.
+(g) Per-round Track-ADE versus MatchRate.
+Large markers denote the map means over 10 runs.
+(h) P50, P90, and P95 percentiles of the matched-point error.
+Orange labels give the mean P95 and bars denote $\pm 1$ SD.
 The complete-trajectory set includes all cross-junction matched complete trajectories and all unmatched junction-local trajectories from the five intersections.}
   \label{fig:recollect-trajectory-results}
 \end{figure}
 
-Figure~\ref{fig:recollect-trajectory-results} reports the trajectory-level results on the four maps.
 Across the 10 rounds, the evaluated complete-trajectory set contains on average 1027.2 trajectories per round in Town01, 1787.7 in Town10, 570.2 in Hutb, and 1011.9 in Zhongdian.
-The mean overall ADE/FDE are 0.155/0.232 m in Town01, 0.178/0.244 m in Town10, 0.128/0.189 m in Hutb, and 0.130/0.191 m in Zhongdian (Fig.~\ref{fig:recollect-trajectory-results}a).
-The point-level MatchRate is 84.8\%, 61.0\%, 95.5\%, and 92.2\%, while the track match rate (TMR) is 93.7\%, 79.6\%, 93.0\%, and 91.9\%, respectively; the corresponding Coverage values are 96.2\%, 87.9\%, 95.9\%, and 95.4\% (Fig.~\ref{fig:recollect-trajectory-results}b).
-By category, the vehicle Track-ADE is 0.401, 0.368, 0.312, and 0.238 m, compared with 0.110, 0.136, 0.090, and 0.098 m for pedestrians (Fig.~\ref{fig:recollect-trajectory-results}c); the vehicle MatchRate is 66.1\%, 57.3\%, 96.1\%, and 98.4\%, whereas the pedestrian MatchRate is 93.3\%, 62.9\%, 94.5\%, and 79.3\% (Fig.~\ref{fig:recollect-trajectory-results}d).
-In the per-round scatter plot (Fig.~\ref{fig:recollect-trajectory-results}e), Town10 occupies the lower-MatchRate region (about 55--65\%) with Track-ADE between 0.13 and 0.24 m, Town01 remains around 81--89\% MatchRate, and Hutb and Zhongdian mostly stay above 88\% MatchRate with Track-ADE below 0.20 m in most rounds.
-The median matched-point error P50 ranges from 0.043 to 0.074 m, whereas P95 is 0.422 and 0.435 m in Hutb and Zhongdian but rises to 0.709 and 0.769 m in Town01 and Town10, indicating heavier error tails on the two CARLA maps (Fig.~\ref{fig:recollect-trajectory-results}f).
+Fig.~\ref{fig:recollect-trajectory-results}c shows that the mean overall ADE/FDE are 0.155/0.232 m in Town01, 0.178/0.244 m in Town10, 0.128/0.189 m in Hutb, and 0.130/0.191 m in Zhongdian.
+The corresponding point-level MatchRate is 84.8\%, 61.0\%, 95.5\%, and 92.2\%, the mean trajectory Coverage is 96.2\%, 87.9\%, 95.9\%, and 95.4\%, and the TMR is 93.7\%, 79.6\%, 93.0\%, and 91.9\% (Fig.~\ref{fig:recollect-trajectory-results}d).
+
+Fig.~\ref{fig:recollect-trajectory-results}e shows the ten-round Track-ADE distribution by category.
+In the same map order, the median vehicle Track-ADE is 0.379, 0.357, 0.297, and 0.232 m, while the median pedestrian Track-ADE is 0.107, 0.126, 0.086, and 0.089 m.
+Fig.~\ref{fig:recollect-trajectory-results}f gives the mean point-level MatchRate of vehicles and pedestrians, namely 66.1\%/93.3\%, 57.3\%/62.9\%, 96.1\%/94.5\%, and 98.4\%/79.3\%.
+The median pedestrian Track-ADE is lower than the vehicle value on all four maps, whereas the pedestrian MatchRate is lower than the vehicle MatchRate in Hutb and Zhongdian.
+
+Fig.~\ref{fig:recollect-trajectory-results}g shows that the completeness differences persist across rounds.
+The ten-round MatchRate of Town10 is 55.1\%--64.9\% with a Track-ADE of about 0.13--0.24 m, that of Town01 is 81.5\%--89.0\%, and all rounds of Hutb and Zhongdian exceed 88\%.
+Fig.~\ref{fig:recollect-trajectory-results}h shows that the mean P50 over the four maps ranges from 0.043 to 0.074 m.
+The mean P95 of Town01 and Town10 is 0.709 and 0.769 m, whereas that of Hutb and Zhongdian is 0.422 and 0.435 m.
+The matched points in Town10 still have a mean P50 of 0.055 m, but Town10 has the lowest point-level MatchRate and the highest P95.
+Reporting error together with completeness separates localization accuracy after successful matching from the proportion of outputs that can be matched to ground truth.
 These results show that the system maintains decimeter-level overall trajectory error and high trajectory completeness across all four maps, while the lower MatchRate and TMR of Town10 indicate that association continuity in dense traffic remains the main source of trajectory errors.
 
 \subsection{Trajectory tracking via multi-modal fusion}
