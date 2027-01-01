@@ -125,73 +125,53 @@ Complete trajectories are used only for offline evaluation and visualization.
 \section{Results}\label{sec2}
 
 \subsection{System architecture and experimental overview}
-% 介绍我们这个孪生系统的组成结构，系统运行流程
-% 总的实验，各场景下总体实验结果，只写具有代表性的参数，例如MOTA等
-% 展示基本功能效果(人车孪生效果)
+
 The system consists of data collection nodes deployed at five major intersections per map (J1--J5 in Fig.~\ref{fig:recollect-trajectory-results}b), each equipped with one LiDAR, six cameras, and seven V2X devices, and a centralized server equipped with one V2X device and the CARLA reproduction platform.
-At each intersection, one LiDAR is placed at the junction center, and six RGB cameras are oriented toward the front, back, left, right, front-left, and front-right directions (Fig.~\ref{fig:recollect-trajectory-results}b).
-Fig.~\ref{fig:recollect-trajectory-results}a shows the time-causal workflow of the system, and the trajectory overlays on both sides are schematic illustrations of junction observations and completed trajectories.
-The system adopts an operating mechanism of ``collect and transmit on the fly, online inference, and streaming reproduction.''
-During operation, each collection node first captures point clouds and RGB images.
-At the edge, Point-Voxel Region-based Convolutional Neural Network (PV-RCNN) and You Only Look Once version 8 (YOLOv8) produce 3D and 2D bounding boxes, respectively, and Residual Network with 50 layers (ResNet-50) extracts appearance features that are compressed by principal component analysis (PCA) (Fig.~\ref{fig:recollect-trajectory-results}a).
-The preprocessed data are then transmitted to the server via V2X.
-After receiving the data, the server sequentially performs single-intersection multi-object tracking with JPDA/EKF.
-When a target leaves an intersection, it enters a disappearance pool and a stage-1 blind-zone trajectory is predicted immediately from the CARLA road corridor and the exit state through a rolling quintic fit (``Predict on exit'' in Fig.~\ref{fig:recollect-trajectory-results}a).
-When the target is confirmed at an adjacent intersection, incremental cross-junction association is performed and the stage-2 trajectory is refined with the confirmed arrival state (``Refine on arrival'' in Fig.~\ref{fig:recollect-trajectory-results}a).
-Finally, the system smooths and denoises the associated trajectories and applies a velocity control strategy based on adjacent sampled frames to drive timed trajectories along piecewise constant-speed straight lines, thereby reproducing spatio-temporally consistent twin trajectories in the CARLA virtual scene with high precision (Fig.~\ref{fig:recollect-trajectory-results}a).
+The left part of Fig.~\ref{fig:recollect-trajectory-results}b illustrates the sensor deployment at the five intersections, and the right part shows the layout at J1: the LiDAR is placed at the intersection center, and six RGB cameras point to the front, back, left, right, front-left, and front-right directions.
+Fig.~\ref{fig:recollect-trajectory-results}a shows the time-causal workflow of the system: at the edge, PV-RCNN and YOLOv8 produce 3D and 2D bounding boxes, respectively, and ResNet-50 extracts appearance features compressed by PCA.
+The preprocessed data are transmitted to the server via V2X, where JPDA/EKF performs frame-by-frame single-intersection tracking.
+When a target leaves an intersection, a stage-1 blind-zone trajectory is predicted from the road corridor and exit state by a rolling quintic fit (``Predict on exit''), and after confirmation at the adjacent intersection the stage-2 trajectory is refined with the arrival state (``Refine on arrival'').
+The trajectories are then smoothed and reproduced in CARLA by timestamp.
+The system operates in a mode of ``collect and transmit on the fly, online inference, and streaming reproduction.''
 
-We conducted experiments on four different maps to test the effectiveness of the system.
-Each map has five observed intersections (J1--J5, Fig.~\ref{fig:recollect-trajectory-results}b).
+Experiments are conducted on four maps, each containing five observed intersections (J1--J5, Fig.~\ref{fig:recollect-trajectory-results}b).
 Town01 and Town10 are maps included in the CARLA simulator.
-Both have standard road topologies, spatial separation for mixed pedestrian and vehicle traffic, and complete 3D environments containing buildings and traffic facilities.
-HutbCarlaCity and Zhongdian are maps we built based on real-world road networks and appearances.
-The former represents Hunan University of Technology and Business and its surroundings, and the latter represents the Changsha Zhongdian Software Park and its surroundings.
-The main experiments consist of ten rounds per map, each running 2400 frames (about 2 min, the duration of one traffic cycle at the intersection), and the overall average of the five intersections on that map represents the final result.
-The trajectory-level statistics in Fig.~\ref{fig:recollect-trajectory-results}(c)--(h) are computed over these ten rounds of the main experiment.
-The five intersections of the same map in the same round share the same traffic scene.
-For compactness, Town10 denotes Town10HD\_Opt and Hutb denotes HutbCarlaCity in the following figures.
-The trajectory-level evaluation includes both cross-junction matched complete trajectories and unmatched junction-local trajectories that do not participate in stitching, and local tracks that have already been stitched are not counted again.
-Overall accuracy is evaluated with ADE and FDE, trajectory completeness with point-level MatchRate, Coverage, and trajectory match rate (TMR), and matched-point error tails with the P50, P90, and P95 percentiles.
-Their definitions and matching procedure are given in Section~\ref{sec:metrics}.
+HutbCarlaCity (Hutb) and Zhongdian are maps built from real-world road networks and appearances.
+The main experiment runs ten rounds per map.
+Each round contains 2400 frames (about 2 min, one traffic cycle at an intersection), and the overall average of the five intersections of the map is taken as the final result.
+The trajectory-level statistics in Fig.~\ref{fig:recollect-trajectory-results}(c)--(h) are computed over these ten rounds, and the five intersections of the same map in the same round share the same traffic scene.
+The trajectory-level evaluation includes both cross-junction matched complete trajectories and unmatched junction-local trajectories, and local tracks that have already been stitched are not counted again.
+Accuracy is evaluated with ADE/FDE, completeness with point-level MatchRate, Coverage, and TMR, and matched-point error tails with the P50, P90, and P95 percentiles (definitions in Section~\ref{sec:metrics}).
 
-\begin{figure}[!htbp]
-  \centering
-  \includegraphics[width=0.85\textwidth]{figures/2-1/fig1.pdf}
-  \caption{System architecture and trajectory evaluation.
-(a) Time-causal inference chain, reproduction, and trajectory illustration of the twin system.
-(b) Sensor deployment at five intersections (J1--J5) and the sensor layout at J1 (one LiDAR and six directional RGB cameras).
-(c) Overall ADE and FDE (mean $\pm$ standard deviation over 10 rounds).
-(d) Point-level MatchRate (MR), Coverage (Cov.), and trajectory match rate (TMR) (mean $\pm$ standard deviation over 10 rounds).
-(e) Per-round Track-ADE box plots and scatter points by category.
-One point is plotted per round, the box shows the interquartile range, and the numbers denote medians.
-(f) Point-level MatchRate by category.
-Thin lines pair the vehicle and pedestrian values of the same round.
-(g) Per-round Track-ADE versus MatchRate.
-Large markers denote the map means over 10 runs.
-(h) P50, P90, and P95 percentiles of the matched-point error.
-Orange labels give the mean P95 and bars denote $\pm 1$ SD.
-The complete-trajectory set includes all cross-junction matched complete trajectories and all unmatched junction-local trajectories from the five intersections.}
-  \label{fig:recollect-trajectory-results}
+\begin{figure}[p]
+\centering
+\includegraphics[width=\textwidth,height=\textheight,keepaspectratio]{figures/2-1/fig1.pdf}
+\refstepcounter{figure}\label{fig:recollect-trajectory-results}
 \end{figure}
 
-Across the 10 rounds, the evaluated complete-trajectory set contains on average 1027.2 trajectories per round in Town01, 1787.7 in Town10, 570.2 in Hutb, and 1011.9 in Zhongdian.
-Fig.~\ref{fig:recollect-trajectory-results}c shows that the mean overall ADE/FDE are 0.155/0.232 m in Town01, 0.178/0.244 m in Town10, 0.128/0.189 m in Hutb, and 0.130/0.191 m in Zhongdian.
-The corresponding point-level MatchRate is 84.8\%, 61.0\%, 95.5\%, and 92.2\%, the mean trajectory Coverage is 96.2\%, 87.9\%, 95.9\%, and 95.4\%, and the TMR is 93.7\%, 79.6\%, 93.0\%, and 91.9\% (Fig.~\ref{fig:recollect-trajectory-results}d).
+Fig.~\ref{fig:recollect-trajectory-results}c reports the overall ADE/FDE of the four maps (mean $\pm$ SD over ten rounds): 0.155/0.232~m in Town01, 0.178/0.244~m in Town10, 0.128/0.189~m in Hutb, and 0.130/0.191~m in Zhongdian.
+The round-to-round SD is about 0.02--0.05~m.
+Fig.~\ref{fig:recollect-trajectory-results}d gives the point-level MatchRate (MR), Coverage (Cov.), and trajectory match rate (TMR): MR is 84.8\%, 61.0\%, 95.5\%, and 92.2\%.
+Coverage is 96.2\%, 87.9\%, 95.9\%, and 95.4\%.
+And TMR is 93.7\%, 79.6\%, 93.0\%, and 91.9\%.
+All three completeness metrics are lowest in Town10.
 
-Fig.~\ref{fig:recollect-trajectory-results}e shows the ten-round Track-ADE distribution by category.
-In the same map order, the median vehicle Track-ADE is 0.379, 0.357, 0.297, and 0.232 m, while the median pedestrian Track-ADE is 0.107, 0.126, 0.086, and 0.089 m.
-Fig.~\ref{fig:recollect-trajectory-results}f gives the mean point-level MatchRate of vehicles and pedestrians, namely 66.1\%/93.3\%, 57.3\%/62.9\%, 96.1\%/94.5\%, and 98.4\%/79.3\%.
-The median pedestrian Track-ADE is lower than the vehicle value on all four maps, whereas the pedestrian MatchRate is lower than the vehicle MatchRate in Hutb and Zhongdian.
+Fig.~\ref{fig:recollect-trajectory-results}e shows the ten-round Track-ADE distribution by category as box plots with overlaid round points (one point per round.
+Box = interquartile range.
+Numbers = medians): the median Track-ADE is 0.379, 0.357, 0.297, and 0.232~m for vehicles and 0.107, 0.126, 0.086, and 0.089~m for pedestrians.
+The pedestrian median is lower than the vehicle median on all four maps, whereas the boxes and points of vehicles are more dispersed.
+Fig.~\ref{fig:recollect-trajectory-results}f shows the mean point-level MatchRate of vehicles and pedestrians.
+Thin lines pair the two values of the same round: vehicle/pedestrian values are 66.1\%/93.3\%, 57.3\%/62.9\%, 96.1\%/94.5\%, and 98.4\%/79.3\%.
+Pedestrian MatchRate is higher than vehicle MatchRate in Town01 and Town10 but lower in Hutb and Zhongdian.
 
-Fig.~\ref{fig:recollect-trajectory-results}g shows that the completeness differences persist across rounds.
-The ten-round MatchRate of Town10 is 55.1\%--64.9\% with a Track-ADE of about 0.13--0.24 m, that of Town01 is 81.5\%--89.0\%, and all rounds of Hutb and Zhongdian exceed 88\%.
-Fig.~\ref{fig:recollect-trajectory-results}h shows that the mean P50 over the four maps ranges from 0.043 to 0.074 m.
-The mean P95 of Town01 and Town10 is 0.709 and 0.769 m, whereas that of Hutb and Zhongdian is 0.422 and 0.435 m.
-The matched points in Town10 still have a mean P50 of 0.055 m, but Town10 has the lowest point-level MatchRate and the highest P95.
-Reporting error together with completeness separates localization accuracy after successful matching from the proportion of outputs that can be matched to ground truth.
-These results show that the system maintains decimeter-level overall trajectory error and high trajectory completeness across all four maps, while the lower MatchRate and TMR of Town10 indicate that association continuity in dense traffic remains the main source of trajectory errors.
+Fig.~\ref{fig:recollect-trajectory-results}g plots per-round Track-ADE against MatchRate for all 40 rounds (10 per map), with large markers showing the map means: MatchRate in Town10 is 55.1\%--64.9\%, clearly lower than in the other maps.
+It is 81.5\%--89.0\% in Town01, 91.7\%--98.2\% in Hutb, and 88.2\%--95.3\% in Zhongdian.
+The per-round Track-ADE ranges over 0.125--0.242~m across the four maps.
+Fig.~\ref{fig:recollect-trajectory-results}h gives the P50, P90, and P95 of the matched-point error (mean $\pm 1$ SD): the mean P50 ranges over 0.043--0.074~m and the mean P90 over 0.260--0.433~m across the four maps, and the mean P95 values are 0.709, 0.769, 0.422, and 0.435~m, respectively (highest in Town10).
+Reporting error together with completeness separates the localization accuracy after successful matching from the proportion of outputs that can be matched to ground truth.
+These results show that the system maintains decimeter-level overall trajectory error and high trajectory completeness on all four maps, while the lowest MR and TMR and the highest P95 in Town10 indicate that association continuity in dense traffic remains the main source of trajectory errors.
 
-\subsection{Trajectory tracking via multi-modal fusion}
+\subsection{Trajectory tracking via multi-modal fusion} 
 % 具体介绍轨迹的跟踪，如何通过点云与图片得到轨迹，实验的设计与实现
 % 跨路口轨迹关联的实现，五次多项式预测+未来跟踪验证
 To obtain high-precision tracking trajectories, we track pedestrians and vehicles separately.
@@ -207,112 +187,130 @@ Details of first-frame initialization and subsequent multimodal fusion are given
 Before formal tracking, we perform offline Bayesian optimization of the JPDA parameters by intersection and category on annotated tracking sequences.
 The protocol is given in Section~\ref{sec:param_config}, and the complete parameters for the 20 intersections are listed in Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} in the Appendix.
 During online inference, the optimized parameters are kept fixed.
-The classified vehicle and pedestrian detection sets are fed into the corresponding JPDA trackers to obtain the current-frame tracks; track initiation, confirmation, and state update follow Section~\ref{sec:intra_tracking}.
+The classified vehicle and pedestrian detection sets are fed into the corresponding JPDA trackers to obtain the current-frame tracks.
+Track initiation, confirmation, and state update follow Section~\ref{sec:intra_tracking}.
 
-On top of the single-intersection tracks, the system performs online cross-intersection association and blind-zone prediction: when a target leaves an intersection, it enters a disappearance pool and receives a stage-1 prediction immediately; when the target is confirmed at an adjacent intersection, incremental association is performed only between the disappearance pool and the new tracks of the current frame, and the stage-2 trajectory is re-solved with the observed arrival state.
+On top of the single-intersection tracks, the system performs online cross-intersection association and blind-zone prediction: when a target leaves an intersection, it enters a disappearance pool and receives a stage-1 prediction immediately.
+When the target is confirmed at an adjacent intersection, incremental association is performed only between the disappearance pool and the new tracks of the current frame, and the stage-2 trajectory is re-solved with the observed arrival state.
 The details are given in Section~\ref{sec:cross_intersection}.
-Finally, the A segment, blind-zone segment, and B segment are concatenated into a complete cross-intersection trajectory, which drives the CARLA reproduction by timestamp; the reproduction method is given in Section~\ref{sec:reproduction}.
+Finally, the A segment, blind-zone segment, and B segment are concatenated into a complete cross-intersection trajectory, which drives the CARLA reproduction by timestamp.
+The reproduction method is given in Section~\ref{sec:reproduction}.
 
 Experiments are conducted on four maps and 20 intersections.
- Single-intersection tracking accuracy is evaluated with MOTA, MOTP, and HOTA; the cross-intersection module outputs association logs, stage-1/stage-2 predictions, and complete trajectories, which are used to examine association correctness, trajectory seam distances, and the spatio-temporal consistency of CARLA reproduction.
+Single-intersection tracking accuracy is evaluated with MOTA, MOTP, and HOTA, the cross-intersection module outputs association logs, stage-1/stage-2 predictions, and complete trajectories, which are used to examine association correctness, trajectory seam distances, and the spatio-temporal consistency of CARLA reproduction.
 
-\begin{figure}[!htbp]
+\begin{figure}[p]
   \centering
-  \includegraphics[width=0.85\textwidth]{figures/2-2/fig_all_tracking.pdf}
-  \caption{Intra-intersection tracking evaluation on four maps (4 maps $\times$ 10 rounds $\times$ 5 intersections = 200 intersection-runs).
-(a) MOTA, MOTP, and HOTA combined in one plot; color denotes vehicle/person and line style and marker distinguish metrics.
-(b) HOTA components DetA, AssA, and LocA for vehicles and pedestrians.
-(c) MT/PT/ML (mostly tracked, partially tracked, mostly lost) trajectory fractions.
-(d) FP and FN shown with a dual-axis mixed chart (bars: FP, left axis; lines: FN, right axis).
-(e) Recall and Precision.
-(f) False track rate (false tracks per frame).
-(g) ID switches and fragmentations (bars: ID switches; lines: fragmentations).
-(h) Distribution of true positives per intersection-run.
-Vehicle and pedestrian results are plotted together in every panel; means and error bars (or distributions) summarize 50 intersection-runs per map.}
-  \label{fig:recollect-tracking-results}
+  \includegraphics[width=\textwidth,height=\textheight,keepaspectratio]{figures/2-2/fig2.pdf}
+  \refstepcounter{figure}\label{fig:recollect-tracking-results}
 \end{figure}
 
-Figure~\ref{fig:recollect-tracking-results} reports the intra-intersection tracking results averaged over 50 intersection-runs per map (10 rounds $\times$ 5 intersections).
-For vehicles, the MOTA/MOTP/HOTA values are 82.99/90.87/74.89 in Town01, 68.22/89.70/68.99 in Town10, 87.38/94.00/71.74 in Hutb, and 88.25/94.10/66.75 in Zhongdian; for pedestrians, the corresponding values are 80.19/97.27/58.12, 49.18/96.12/43.58, 68.56/96.98/45.17, and 48.56/97.00/33.18 (Fig.~\ref{fig:recollect-tracking-results}a).
-MOTP remains between 89.70\% and 97.27\% for both categories, showing that matched targets are localized accurately, while the HOTA gap originates mainly from detection and association.
-For vehicles, the HOTA components DetA, AssA, and LocA range over 69.98--85.44\%, 52.71--72.51\%, and 90.52--94.41\%, respectively; for pedestrians, they range over 55.89--80.09\%, 20.33--42.36\%, and 95.28--97.68\% (Fig.~\ref{fig:recollect-tracking-results}b).
-The pedestrian association accuracy is thus the main bottleneck, especially in Zhongdian where AssA is only 20.33\%.
-The MT/PT/ML statistics further show this difference: vehicles achieve 84.80--91.76\% MT with at most 1.80\% ML, whereas pedestrians achieve only 33.61--69.16\% MT, 28.71--61.33\% PT, and 2.13--8.11\% ML (Fig.~\ref{fig:recollect-tracking-results}c).
-Vehicle Recall and Precision are 91.20--95.49\% and 81.93--98.74\%, while pedestrian Recall and Precision are 63.74--82.17\% and 75.68--99.09\% (Fig.~\ref{fig:recollect-tracking-results}e).
-The false track rate is 0.08--1.16 false tracks per frame for vehicles and 0.03--3.36 for pedestrians, with Town10 showing the largest rates for both categories (Fig.~\ref{fig:recollect-tracking-results}f).
-In addition, vehicle ID switches and fragmentations are 13.14--59.40 and 6.14--13.96 per run, whereas pedestrian ID switches and fragmentations reach 27.78--67.86 and 32.94--111.60 (Fig.~\ref{fig:recollect-tracking-results}g); Zhongdian has the highest vehicle ID switches (59.40) and Town10 has the highest pedestrian fragmentations (111.60).
-The FP/FN dual-axis plot and TP distribution in Fig.~\ref{fig:recollect-tracking-results}d and h show consistent trends: Town10 has the largest FP counts for both vehicles (581.60) and pedestrians (1681.48), while Hutb has the lowest pedestrian FP (17.10), and the TP distributions shift toward larger values in Town10 and Hutb for pedestrians.
-Overall, vehicle tracking is consistently more accurate and stable than pedestrian tracking; the main limitations are pedestrian association continuity, false positives in Town10, and identity preservation in Zhongdian.
+Figure~\ref{fig:recollect-tracking-results} summarizes the intra-intersection tracking results over 50 junction-runs per map, with vehicles and pedestrians shown together in every panel.
+Figure~\ref{fig:recollect-tracking-results}a gives MOTA, MOTP, and HOTA (mean $\pm$ SD over runs): in the order Town01, Town10, Hutb, and Zhongdian, vehicle MOTA is 82.99, 68.22, 87.38, and 88.25, and pedestrian MOTA is 80.19, 49.18, 68.56, and 48.56.
+Vehicle MOTP is 90.87, 89.70, 94.00, and 94.10, and pedestrian MOTP is 97.27, 96.12, 96.98, and 97.00.
+Vehicle HOTA is 74.89, 68.99, 71.74, and 66.75, and pedestrian HOTA is 58.12, 43.58, 45.17, and 33.18.
+Figure~\ref{fig:recollect-tracking-results}b gives the HOTA components DetA, AssA, and LocA: for vehicles they are 77.71, 69.98, 83.54, and 85.44 (DetA).
+72.51, 68.86, 62.14, and 52.71 (AssA).
+And 91.55, 90.52, 94.41, and 94.34 (LocA).
+For pedestrians they are 80.09, 59.71, 68.74, and 55.89 (DetA).
+42.36, 32.27, 30.32, and 20.33 (AssA).
+And 97.68, 96.88, 97.25, and 95.28 (LocA).
+LocA is high for both categories (90.52\%--97.68\%), whereas pedestrian AssA (20.33\%--42.36\%) is clearly lower than vehicle AssA (52.71\%--72.51\%) and is the main source of the HOTA gap.
+
+Figure~\ref{fig:recollect-tracking-results}c plots Recall against Precision for the mean of each map and category: vehicle Recall is 94.86\%, 95.49\%, 91.44\%, and 91.20\%, and vehicle Precision is 89.92\%, 81.93\%, 96.30\%, and 98.74\%.
+Pedestrian Recall is 82.17\%, 75.10\%, 70.37\%, and 63.74\%, and pedestrian Precision is 98.53\%, 75.68\%, 99.09\%, and 84.58\% (same map order).
+Figure~\ref{fig:recollect-tracking-results}d gives FP and FN per junction-run: vehicle FP is 193.36, 581.60, 109.20, and 39.90 and pedestrian FP is 77.74, 1681.48, 17.10, and 292.71.
+Vehicle FN is 110.28, 122.32, 278.72, and 312.08 and pedestrian FN is 1107.16, 1799.22, 739.22, and 753.71.
+Town10 has the highest FP for both categories (581.60 and 1681.48) and the highest pedestrian FN (1799.22).
+Figure~\ref{fig:recollect-tracking-results}e shows the TP distribution per junction-run as box plots over the 50 runs of each map: the median vehicle TP is 1805, 2528, 1996, and 3376, and the median pedestrian TP is 5158, 5756, 1789, and 1374.
+Pedestrian TP is clearly higher in Town01 and Town10 than in Hutb and Zhongdian.
+
+Figure~\ref{fig:recollect-tracking-results}f gives the false track rate per frame: vehicle values are 0.39, 1.16, 0.22, and 0.08, and pedestrian values are 0.16, 3.36, 0.03, and 0.59.
+Town10 is the highest for both categories.
+Figure~\ref{fig:recollect-tracking-results}g gives ID switches and fragmentations per junction-run: vehicle ID switches are 13.14, 22.90, 17.86, and 59.40, and vehicle fragmentations are 6.14, 7.12, 6.66, and 13.96.
+Pedestrian ID switches are 48.50, 67.86, 27.78, and 51.04, and pedestrian fragmentations are 74.94, 111.60, 41.66, and 32.94.
+Pedestrian fragmentations are clearly higher than vehicle fragmentations on all maps (highest in Town10, 111.60), and vehicle ID switches are highest in Zhongdian (59.40).
+
+Figure~\ref{fig:recollect-tracking-results}h shows the stacked mean MT/PT/ML fractions: vehicle MT is 90.87\%, 91.76\%, 86.25\%, and 84.80\% with ML at most 1.80\%.
+Pedestrian MT/PT/ML are 69.16\%/28.71\%/2.13\%, 58.45\%/33.44\%/8.11\%, 42.40\%/53.20\%/4.40\%, and 33.61\%/61.33\%/5.07\%.
+Figure~\ref{fig:recollect-tracking-results}i is a heatmap of the mean paired HOTA gap (vehicle $-$ pedestrian, percentage points) at the 20 junctions: Town01 is 22.3, 19.4, 13.8, 12.2, and 16.2.
+Town10 is 19.5, 22.0, 36.0, 28.8, and 20.7.
+Hutb is 27.7, 18.8, 28.3, 28.5, and 29.6.
+Zhongdian is 40.9, 52.7, 27.3, 21.6, and 25.4 (J1--J5).
+All gaps are positive (12.2--52.7 percentage points), and the largest gap is at Zhongdian J2 (52.7 percentage points).
+Overall, pedestrians show clearly lower association accuracy and track completeness than vehicles, with AssA (20.33\%--42.36\%) and FN (739.22--1799.22) as the main bottlenecks.
+Town10 has the highest FN/FP and Zhongdian pedestrians have the lowest MOTA and HOTA.
 
 \subsection{Robustness under degraded conditions}
 
 To evaluate the contribution of individual modules and the reliability of the system under non-ideal conditions, we conduct three complementary ablation experiments: module ablation, system-environment ablation, and physical-environment ablation.
-Unless otherwise stated, each configuration is evaluated on the same five intersections and three random seeds (rounds 0--2), and all metrics are computed on complete trajectories over all target categories in the overall region; error bars denote the standard deviation over three rounds.
-Figure~\ref{fig:ablation-results} summarizes the three experiments in a unified layout: the three columns report complete-trajectory accuracy (Track-ADE/Track-FDE), completeness (Track-MatchRate/Track-Coverage), and tail error (P90/P95), respectively.
+Unless otherwise stated, each configuration is evaluated on the same five intersections and three random seeds (rounds 0--2), and all metrics are computed on complete trajectories over all target categories in the overall region.
+Points and error bars denote the mean $\pm$ SD over three rounds, and box plots show the three-round distribution.
+Figure~\ref{fig:ablation-results} combines the three experiments by data type: module ablation (a--c) reports Track-ADE/Track-FDE, P90-to-P95 ranges, and MatchRate/Coverage.
+Physical-environment ablation (d--f) reports paired error changes from the sunny baseline, box plots of MatchRate/Coverage, and P90/P95 across weather conditions.
+System-environment ablation (g) is a heatmap of the relative change versus baseline (\%) of six metrics under twelve perturbations (blue: negative.
+Orange: positive).
 
-\begin{figure}[!htbp]
-  \centering
-  \includegraphics[width=0.88\textwidth, trim=0 0 0 58, clip]{figures/2-3/all.pdf}
-\caption{Robustness and ablation results of the system.
-(a--c) Module ablation for ReID feature variants (full, no-feature, shuffled, and 32/16/8-dimensional features) on Town01 and Town10, evaluated on cross-junction matched trajectories: (a) Track-ADE versus Track-FDE scatter, (b) Track-MatchRate and Track-Coverage, and (c) P90-to-P95 error ranges.
-(d--f) System-environment ablation for the baseline and twelve degradation variants (camera off, LiDAR drop, LiDAR noise, V2X packet drop, and clutter) on Town01 and Hutb, evaluated on all complete trajectories: (d) accuracy change relative to the baseline, (e) MatchRate and Coverage, and (f) P90 versus P95 scatter.
-(g--i) Physical-environment ablation for sunny, rainy, foggy, and night conditions on Town01 and Hutb: (g) paired Track-ADE/Track-FDE change relative to the sunny baseline, (h) MatchRate and Coverage, and (i) P90/P95 error with $\pm$SD bands.
-All results use three rounds and all target categories in the overall region.}
-  \label{fig:ablation-results}
+\begin{figure}[p]
+\centering
+\includegraphics[width=\textwidth,height=\textheight,keepaspectratio]{figures/2-3/fig3.pdf}
+\refstepcounter{figure}\label{fig:ablation-results}
 \end{figure}
 
-For module ablation, we compare appearance-feature variants in the cross-junction association module, including the full 64-dimensional feature (Full), removing appearance features (No feature), randomly shuffling features among same-category targets (Shuffle), and retaining the first 32, 16, or 8 dimensions.
-The ReID ablation replays cross-junction association on the tracked trajectories and evaluates the resulting matched cross-junction trajectories; its absolute values therefore serve controlled comparisons among variants rather than one-to-one comparison with the all-complete panels in Fig.~\ref{fig:ablation-results}d--i.
-The Full feature setting yields on average 9.7 and 32.3 matched trajectories on Town01 and Town10, respectively, whereas No feature yields 13.0 and 50.0, Shuffle yields 9.0 and 32.0, and Dim 8 yields 12.7 and 46.7.
-The complete-trajectory results are non-monotonic across variants (Fig.~\ref{fig:ablation-results}a--c).
-For example, Full achieves Track-ADE/Track-FDE of 0.694/1.882 m in Town01 and 0.554/1.032 m in Town10, whereas No feature gives 0.589/1.457 m and 0.589/1.073 m, Shuffle gives 0.615/1.523 m and 0.503/0.976 m, and Dim 16 gives 0.646/1.414 m and 0.586/1.095 m.
-MatchRate and Coverage are also variant-dependent: Full obtains 17.8\%/45.6\% in Town01 and 15.3\%/42.4\% in Town10, while Shuffle reaches 19.4\%/50.7\% and 19.4\%/48.0\%.
-The tail errors vary within a narrower range, with P95 around 2.28--2.34 m in Town01 and 2.04--2.24 m in Town10.
-These results indicate that the current fixed appearance-feature thresholds (0.35 for vehicles and 0.55 for pedestrians) are conservative: feature gating reduces the number of matched pairs, while lower-dimensional or shuffled features can increase the number of associations in some maps without a consistent monotonic change in geometric accuracy.
-Thus, the ReID module is not simply redundant; its benefit depends on feature reliability and threshold calibration, and the association precision should be improved before drawing a stronger conclusion from complete-trajectory accuracy.
+The module ablation compares six ReID feature configurations (full 64-dimensional feature, no feature, shuffled features, and the first 32, 16, or 8 dimensions) on cross-junction matched trajectories of Town01 and Town10.
+In Fig.~\ref{fig:ablation-results}a, the mean Track-ADE ranges over 0.589--0.698~m in Town01 and 0.503--0.589~m in Town10, and Track-FDE ranges over 1.414--1.882~m in Town01 and 0.976--1.184~m in Town10.
+The Full setting achieves Track-ADE/Track-FDE of 0.694/1.882~m in Town01 and 0.554/1.032~m in Town10, while Shuffle is the lowest in Town10 (0.503/0.976~m).
+The three-round error bars are clearly larger in Town01 than in Town10 (SD of Track-ADE: 0.19--0.30~m versus 0.014--0.059~m).
+Fig.~\ref{fig:ablation-results}b shows the P90-to-P95 ranges of all variants: the mean P90 is 1.69--1.78~m in Town01 and 1.43--1.61~m in Town10, and the mean P95 is 2.17--2.34~m in Town01 and 2.04--2.24~m in Town10.
+P95 exceeds P90 for every variant.
+In Fig.~\ref{fig:ablation-results}c, the mean MatchRate is 15.3\%--19.4\% in both maps, and Coverage is 45.6\%--50.7\% in Town01 and 41.8\%--48.0\% in Town10.
+The three-round SD of MatchRate is large (13.3--17.3 percentage points in Town01 and 4.2--7.6 percentage points in Town10), whereas the error bars of Coverage are comparatively small.
+Overall, the metrics change non-monotonically across variants (Full has the highest FDE, and reducing dimensionality or shuffling features does not consistently reduce the error), so the benefit of ReID depends on feature reliability and threshold calibration.
 
-For system-environment ablation, we vary sensor and communication conditions on Town01 and Hutb, covering camera failure, LiDAR detection drop, LiDAR localization noise, V2X packet drop, and clutter (13 configurations including the baseline; \texttt{lidar\_only} and \texttt{camera\_off\_6} give identical results and are merged into the camera-off setting).
-Camera failure has a negligible effect on complete-trajectory metrics: shutting down 2, 4, or 6 cameras changes Track-ADE by less than 0.003 m in Town01 and leaves Town01/Hutb baseline values essentially unchanged (0.146 m/0.180 m), confirming that the current tracking pipeline is LiDAR-dominated.
-LiDAR noise produces the largest accuracy degradation: with 0.1 m and 0.2 m noise, Track-ADE rises from 0.146 m to 0.177 m and 0.233 m in Town01, and from 0.180 m to 0.211 m and 0.262 m in Hutb; Track-FDE rises from 0.224 m to 0.252 m and 0.311 m in Town01, and from 0.212 m to 0.244 m and 0.296 m in Hutb (Fig.~\ref{fig:ablation-results}d).
-Clutter increases Track-ADE by about 10\%--14\% and reduces MatchRate by about 1.5 percentage points, while LiDAR drop and V2X packet drop trace nearly identical curves because both remove LiDAR/camera detections.
-For the surviving complete trajectories, LiDAR drop and V2X drop only moderately change Track-ADE/FDE (e.g., Town01 Track-ADE changes from 0.146 m to 0.168 m at 30\% drop), while MatchRate and Coverage slightly increase, reflecting shrinkage and fragmentation of the surviving trajectory set rather than improved sensing.
-Completeness remains high under all system perturbations, with MatchRate and Coverage mostly between 91\% and 99\% (Fig.~\ref{fig:ablation-results}e).
-In terms of tail error, 30\% LiDAR drop increases Town01 P95 from 0.560 m to 0.710 m and P90 from 0.288 m to 0.337 m, and 0.2 m LiDAR noise raises P90 on both maps (Fig.~\ref{fig:ablation-results}f); the remaining variants stay closer to the baseline in the P90--P95 plane.
+The system-environment ablation compares twelve perturbations against the baseline.
+Fig.~\ref{fig:ablation-results}g gives, for Town01 and Hutb separately, the relative change versus baseline (\%) of Track-ADE, Track-FDE, MR (Track-MatchRate), Cov (Track-Coverage), P90, and P95.
+Camera failure (2, 4, or 6 cameras off) has little effect on Track-ADE, Track-FDE, MR, and Cov in Town01 (within $\pm$1.4\%), whereas P90 and P95 change by 2.3\%--8.0\%.
+All six changes are 0.0\% in Hutb.
+LiDAR noise produces the largest changes: 0.1~m noise changes Track-ADE by +21.4\% (Town01) and +17.3\% (Hutb) and Track-FDE by +12.5\% and +15.3\%.
+At 0.2~m, Track-ADE changes by +60.2\%/+45.5\% and Track-FDE by +38.4\%/+39.8\%, P90 increases by 15.1\%/16.1\%, and MR and Cov remain within $\pm$0.7\%.
+The LiDAR-drop and V2X-drop rows are similar: as the drop ratio increases from 10\% to 30\%, Track-ADE in Town01 increases from +3.8\% to +15.4\% (V2X: +3.7\% to +15.2\%) while Track-FDE decreases from $-$9.0\% to $-$14.2\% (V2X: $-$9.4\% to $-$14.1\%).
+In Hutb, Track-ADE decreases from $-$6.1\% to $-$12.4\% and Track-FDE from $-$9.0\% to $-$17.9\%.
+At 30\% drop, P90 and P95 in Town01 increase by 17.2\% and 26.8\% (V2X: 17.0\% and 25.5\%), whereas in Hutb P90 decreases by 6.5\% and P95 increases by 1.0\%.
+Clutter 10 increases Track-ADE by 13.6\%/10.4\% and Track-FDE by 9.9\%/10.6\% in Town01/Hutb, and decreases MR and Cov by about 1.0\%--1.6\%.
+Across all perturbations, the relative changes in MR and Cov remain small (absolute value $\le$ 6.2\%).
 
-For physical-environment ablation, we evaluate sunny, rainy, foggy, and night conditions on Town01 and Hutb (Fig.~\ref{fig:ablation-results}g--i).
-Track-ADE/Track-FDE changes from sunny to rainy, foggy, and night conditions are 0.146/0.224 m to 0.180/0.259 m, 0.160/0.236 m, and 0.176/0.270 m in Town01, and 0.180/0.212 m to 0.180/0.210 m, 0.185/0.222 m, and 0.170/0.198 m in Hutb.
-These differences are small and largely within the round-to-round dispersion; Track-MatchRate remains 92.1\%--93.7\% and Track-Coverage remains 95.5\%--96.2\%, indicating that trajectory completeness is robust to weather changes.
-Tail error is more sensitive: Town01 P95 increases from 0.560 m in sunny conditions to 0.640, 0.786, and 0.792 m under rain, fog, and night, respectively, while Hutb P95 changes from 0.446 m to 0.479, 0.695, and 0.418 m.
-The P90 changes are smaller (0.288--0.366 m in Town01 and 0.275--0.347 m in Hutb), so weather mainly affects the long-tail error rather than the mean geometric accuracy.
-Night conditions on Hutb are close to sunny conditions because the LiDAR is an active sensor unaffected by illumination and the RGB camera contributes little to the final complete-trajectory metrics; fog produces the most visible tail degradation on Hutb.
-Overall, the three ablations show that the system remains stable under camera failure and most weather conditions, while LiDAR measurement noise, severe LiDAR detection loss, and the long-tail errors under fog/night deserve the most attention.
+The physical-environment ablation compares Sunny, Rain, Fog, and Night conditions in Town01 and Hutb.
+Fig.~\ref{fig:ablation-results}d shows the paired error change from sunny conditions: Track-ADE/Track-FDE increases by 0.034/0.035~m under rain, 0.015/0.012~m under fog, and 0.030/0.045~m at night in Town01.
+The changes in Hutb are close to zero: 0.000/$-$0.002~m under rain, +0.005/+0.010~m under fog, and $-$0.010/$-$0.014~m at night.
+The three-round box plots in Fig.~\ref{fig:ablation-results}e show median MatchRate of 92.7\%--93.7\% and median Coverage of 95.1\%--96.2\%, with overall three-round ranges of 90.1\%--95.3\% and 94.4\%--97.2\%, respectively.
+Differences across weather conditions and maps are small.
+In Fig.~\ref{fig:ablation-results}f, P95 in Town01 increases from 0.560~m (sunny) to 0.640, 0.786, and 0.792~m under rain, fog, and night, while in Hutb it changes from 0.446~m to 0.479, 0.695, and 0.418~m.
+P90 changes less, ranging over 0.288--0.366~m in Town01 and 0.275--0.347~m in Hutb.
+The error bars of P95 are largest under fog (SD 0.299~m in Town01 and 0.246~m in Hutb).
+In summary, weather conditions mainly affect the tail error.
+The P90/P95 of Hutb at night are close to sunny conditions, whereas the tail error is most pronounced under fog.
+
+Appendix Figs.~\ref{fig:abl-module-extra}--\ref{fig:abl-weather-extra} provide the absolute completeness and tail-error values with three-round standard deviations, which can be compared with the corresponding parts of Fig.~\ref{fig:ablation-results}.
 
 \subsection{Generalization to non-traffic scenarios}
 % 应用场景的泛化性，不仅可以在交通场景中使用，还可以在其他场景中使用，例如公园场景
-Our system can be used not only in traffic scenarios but also in other scenarios; this paper takes a park scenario as an example.
+Our system can be used not only in traffic scenarios but also in other scenarios.
+This paper takes a park scenario as an example.
 To verify the generalization of the system, we deploy it in a park scenario and test its operational feasibility in a non-traffic scene.
 We select a flat grassy area in the Town05 map as the activity area in the center of a park.
 One LiDAR, six cameras, and one V2X device are deployed at the center of the scene.
 The six cameras are arranged uniformly in a ring around the LiDAR, jointly covering a $360^\circ$ omnidirectional field of view, simulating a surveillance point in the center of the park.
-Twelve pedestrians are randomly generated in the scene. Each pedestrian randomly selects a start point and a destination within the grassy area and walks continuously with a random direction and speed; after reaching the destination, a new destination is selected, simulating the free activity of a crowd in a park.
+Twelve pedestrians are randomly generated in the scene.
+Each pedestrian randomly selects a start point and a destination within the grassy area and walks continuously with a random direction and speed.
+After reaching the destination, a new destination is selected, simulating the free activity of a crowd in a park.
 The LiDAR and cameras continuously collect point cloud and image data in the scene, which are preprocessed and transmitted to the central server via the V2X device.
 The server processes the data to achieve pedestrian detection, tracking, and twin reproduction.
 To examine repeatability, we independently generate 10 runs using 10 different random seeds, with 500 frames (25 s) per run, while keeping the tracking and reproduction pipeline and parameters unchanged.
 
-\begin{figure}[!htbp]
+\begin{figure}[p]
   \centering
-  \includegraphics[width=0.85\textwidth]{figures/2-4/fig_all_town05.pdf}
-  \caption{Trajectory-level evaluation results of 10 repeated runs in the park scenario (Town05).
-(a) TrackADE and TrackFDE per run.
-(b) Empirical cumulative distribution (ECDF) of matched-point position errors (dark line: pooled; light lines: individual runs).
-(c) Matched-point error over time (median and interquartile range).
-(d) Per-run distribution of per-track ADE.
-(e) Coverage, point-level match rate (MatchRate), and track match rate (TMR) per run.
-(f) Matched and unmatched trajectory points per run.
-(g) Coverage distribution over all tracks; the vertical line marks the 80\% coverage threshold used by TMR.
-(h) P50, P90, and P95 quantiles of matched-point error per run.
-Each run contains 500 frames and 12 pedestrians.}
-  \label{fig:town05-park-results}
+  \includegraphics[width=\textwidth,height=\textheight,keepaspectratio]{figures/2-4/fig_all_town05.pdf}
+  \refstepcounter{figure}\label{fig:town05-park-results}
 \end{figure}
 
 Fig.~\ref{fig:town05-park-results} reports the trajectory-level results of the 10 repeated runs.
@@ -346,19 +344,10 @@ It performs prediction and update frame by frame using only current and past mea
 The tracker confirms and deletes tentative tracks and outputs the drone position, velocity, heading, and 3D box.
 Finally, the system reproduces the tracked drone flight trajectories in the virtual scene, achieving a twin of low-altitude drone motion trajectories.
 
-\begin{figure}[!t]
+\begin{figure}[p]
   \centering
-  \includegraphics[width=0.90\textwidth]{figures/2-5/fig_all.pdf}
-  \caption{Processing pipeline and 10-run results for the drone branch.
-(a) Acquisition, preprocessing, JPDA tracking, and visualization.
-(b) ADE.
-(c) Maximum error.
-(d) ADE and FDE.
-(e) Observed and coasted frames.
-(f) 2D box error.
-(g) Replay error CDF.
-All runs yield one confirmed track with zero ID switches.}
-  \label{fig:uav-flow-originals6}
+  \includegraphics[width=\textwidth,height=\textheight,keepaspectratio]{figures/2-5/fig_all.pdf}
+  \refstepcounter{figure}\label{fig:uav-flow-originals6}
 \end{figure}
 
 To verify the repeatability and tracking accuracy of the aerial branch, we collect 10 independent sequences on Town01 at 20 Hz, with 500 frames per sequence.
@@ -435,7 +424,8 @@ The main dataset used for the basic experiments contains four maps, five interse
 The main dataset is collected in CARLA's synchronous simulation mode.
 After loading a map, the simulation step is fixed at 0.05 s, and the weather is uniformly set to sunny to eliminate the influence of weather differences on experimental results across maps.
 The traffic flow in the scene consists of vehicles and pedestrians: 30 vehicles are controlled by the traffic manager for autonomous driving, and each vehicle is assigned a different blueprint and color as much as possible.
-There are 100 pedestrians; each pedestrian randomly selects a start point and a destination at least 60 m apart in the pedestrian area and walks at a random speed of 1.1--1.5 m/s.
+There are 100 pedestrians.
+Each pedestrian randomly selects a start point and a destination at least 60 m apart in the pedestrian area and walks at a random speed of 1.1--1.5 m/s.
 Both target types are generated with a fixed random seed.
 The start points, destinations, and speeds of pedestrians are also cached as trajectory scripts, so the same traffic scene can be reproduced on the same map.
 Before formal collection, 50 simulation steps are run so that vehicles settle on the ground and enter a stable driving state.
@@ -444,7 +434,8 @@ The data collection node at each intersection consists of one LiDAR, six cameras
 The LiDAR is installed at the center of the intersection, with 128 beams, a range of 200 m, a rotation rate of 20 Hz, and a point rate of 4 million points per second.
 The six cameras have a resolution of $1920\times1080$ and a $90^\circ$ horizontal field of view.
 They are arranged in a ring around the intersection and jointly cover $360^\circ$ with the LiDAR.
-The seven V2X devices are arranged at fixed relative positions; one is responsible for the point cloud, and the other six correspond to the six cameras.
+The seven V2X devices are arranged at fixed relative positions.
+One is responsible for the point cloud, and the other six correspond to the six cameras.
 During collection, the LiDAR and six cameras are synchronized frame by frame through sensor queues: within each simulation step, the seven data streams are aligned by a common frame number and written into the same frame directory, avoiding frame misalignment caused by differences in sensor callback timing.
 
 Each frame stores the point cloud, images, sensor poses, timestamps, and target ground truth.
@@ -456,14 +447,16 @@ At the same time, point clouds and ground truth are organized into point cloud f
 Labels contain the target category, 3D center, length, width, height, and yaw angle, and are used for secondary training of PV-RCNN.
 
 In addition to saving raw data, the collection node also performs online perception and transmission for each frame.
-The point cloud is fed into PV-RCNN retrained on the data in this paper to obtain 3D detection boxes; results with a score above 0.6 are sent to the server via V2X.
+The point cloud is fed into PV-RCNN retrained on the data in this paper to obtain 3D detection boxes.
+Results with a score above 0.6 are sent to the server via V2X.
 Each image is processed by YOLOv8 for object detection.
 Targets with confidence above 0.25 are cropped and fed into a ResNet-50 fine-tuned on re-identification data to extract 2048-dimensional appearance features, which are then reduced to 128 dimensions by Principal Component Analysis (PCA) and quantized to 128 bytes, and sent together with the 2D detection boxes via V2X.
 The receiver records the sending time and receiving time of each message frame by frame, providing a basis for delay statistics.
 The above collection process is repeated at five intersections on each map, and 2400 consecutive frames are collected for each map.
 
 The three subsets correspond to degraded conditions, non-traffic scenarios, and low-altitude drone scenarios, respectively.
-The degradation subset does not change the scene or traffic flow of the main dataset; instead, degraded conditions are constructed on top of it.
+The degradation subset does not change the scene or traffic flow of the main dataset.
+Instead, degraded conditions are constructed on top of it.
 In the noise experiment, Gaussian noise is added to image pixels and point cloud coordinates, respectively, with increasing noise intensity gradients.
 Each intensity uses a fixed random seed and is repeated three times, and the mean is taken as the result for that intensity.
 In the sensor failure experiment, the corresponding sensor is turned off before data enter the processing chain, including turning off 1 to 6 cameras in sequence, turning off the LiDAR alone, and turning off the LiDAR and some cameras simultaneously, to examine system performance under single-modality absence and simultaneous multimodal failure.
@@ -492,7 +485,8 @@ The model data consist of 3D detection data and re-identification image data: th
 The 3D detection data are collected by scene: 3000 annotated point cloud frames are collected for each map, using the same synchronization mode and sensor configuration as the main dataset.
 Each scene generates 50 vehicles and 100 pedestrians, and ground truth within 51.2 m of the intersection center is saved.
 Point clouds are organized in the OpenPCDet custom dataset format.
-Each frame contains 5 features: x, y, z, intensity, and frame timestamp; all points in the same frame share the timestamp.
+Each frame contains 5 features: x, y, z, intensity, and frame timestamp.
+All points in the same frame share the timestamp.
 Annotation boxes are obtained by transforming CARLA ground truth into the LiDAR coordinate system, and categories are uniformly mapped to Car, Truck, and Pedestrian.
 Traffic flow density differs across scenes, so the number of annotation boxes varies.
 For example, the 3000-frame training set of the Zhongdian Software Park map contains 50,725 3D annotation boxes (12,331 Car, 1,321 Truck, and 37,073 Pedestrian), averaging about 17 targets per frame.
@@ -636,7 +630,8 @@ The first $d=128$ eigenvectors form the projection matrix $\mathbf{U}_d\in\mathb
 \mathbf{z}_i=\mathbf{U}_d^{\top}(\mathbf{x}_i-\boldsymbol{\mu})\in\mathbb{R}^{d}.
 \end{equation}
 To facilitate V2X transmission, the int8 quantization scale is determined by the 99.5\% quantile of the absolute values of the reduced features.
-Let the reduced feature be $\mathbf{z}=[z_1,\ldots,z_d]^{\top}$; the quantization scale is
+Let the reduced feature be $\mathbf{z}=[z_1,\ldots,z_d]^{\top}$.
+The quantization scale is
 \begin{equation}
 \label{eq:quant_scale}
 s_q=\frac{127}{P_{99.5}\left(|z_1|,\ldots,|z_d|\right)},
@@ -692,7 +687,8 @@ d_{ij}^2=\tilde{\mathbf{y}}_{ij}^{\top}\mathbf{S}_{ij}^{-1}\tilde{\mathbf{y}}_{i
 where $\tilde{\mathbf{y}}_{ij}$ and $\mathbf{S}_{ij}$ are the innovation of track $i$ with respect to measurement $j$ and its covariance, respectively, and $\gamma$ is the gating threshold, corresponding to the coarse gating threshold $A_1$ in the parameter configuration.
 The cost upper bound during joint event enumeration corresponds to the fine gating threshold $A_2$.
 Then, feasible joint association events between tracks and measurements are enumerated, and the joint probability of each event is computed according to the Poisson clutter model and the detection probability.
-Let $\Theta_k$ be the set of feasible joint events at frame $k$, and let $\hat{\omega}_{ij}(\theta)$ be the indicator variable that track $i$ is associated with measurement $j$ in event $\theta$; then the marginal association probability is
+Let $\Theta_k$ be the set of feasible joint events at frame $k$, and let $\hat{\omega}_{ij}(\theta)$ be the indicator variable that track $i$ is associated with measurement $j$ in event $\theta$.
+Then the marginal association probability is
 \begin{equation}
 \label{eq:jpda_beta}
 \beta_{ij}=\sum_{\theta\in\Theta_k}P(\theta\mid\mathbf{Z}^k)\hat{\omega}_{ij}(\theta).
@@ -711,7 +707,8 @@ The covariance is updated with the same weights.
 To suppress the combinatorial growth of joint events, this paper uses $k$-best JPDA, retaining at most $k=50$ feasible joint events per association cluster, with a maximum of 2400 tracks.
 
 Track initiation and termination use the \texttt{Integrated} track logic.
-For measurements not assigned to existing tracks, the tracker initializes tentative tracks according to the new target birth density; a tentative track that continuously receives associations in consecutive frames and whose accumulated track score exceeds the confirmation threshold $T_c$ becomes a confirmed track.
+For measurements not assigned to existing tracks, the tracker initializes tentative tracks according to the new target birth density.
+A tentative track that continuously receives associations in consecutive frames and whose accumulated track score exceeds the confirmation threshold $T_c$ becomes a confirmed track.
 A confirmed track is deleted when its score falls below the deletion threshold $T_d$.
 The detection probability, clutter density, new target birth density, $T_c$, $T_d$, target death rate, and the coarse and fine gating thresholds $A_1$ and $A_2$ are all parameters to be calibrated, and are optimized offline by intersection and category.
 The detailed protocol is given in Section~\ref{sec:param_config}.
@@ -753,7 +750,8 @@ The evaluation timesteps are the union of ground-truth and track timestamps, and
 Its definition is given in Section~\ref{sec:metrics}.
 The maximum number of objective function evaluations is 100 for each intersection and each target type, and the maximum number of tracks is fixed at 2400.
 To suppress the combinatorial growth of joint association events, at most 50 feasible joint events are retained per association cluster, i.e., k-best JPDA with $k=50$.
-The optimized parameters are kept fixed during tracking and are not adaptively adjusted frame by frame; the system loads the corresponding configuration by map and intersection ID.
+The optimized parameters are kept fixed during tracking and are not adaptively adjusted frame by frame.
+The system loads the corresponding configuration by map and intersection ID.
 Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} in the Appendix list the vehicle and pedestrian parameters for the 20 intersections, respectively.
 
 \subsection{Trajectory Prediction in Unknown Areas Between Adjacent Intersections}
@@ -1017,7 +1015,8 @@ The number of ID switches is defined as
 \mathbf{1}\left[m_t(g)\neq m_{t-1}(g)\right],
 \label{eq:idsw}
 \end{equation}
-where $m_t(g)$ is the track ID matched to ground truth $g$ at timestep $t$; if $g$ is unmatched at either timestep, it is not counted as a switch.
+where $m_t(g)$ is the track ID matched to ground truth $g$ at timestep $t$.
+If $g$ is unmatched at either timestep, it is not counted as a switch.
 
 Based on the above matching results, MOTP is defined as the average similarity percentage:
 \begin{equation}
@@ -1031,7 +1030,8 @@ Therefore, a larger MOTP in this paper indicates more accurate localization of m
 
 HOTA evaluates detection and association separately and averages over localization similarity thresholds $\mathcal{A}=\{0.05,0.10,\ldots,0.95\}$ \citep{luiten2021hota}.
 For each $\alpha\in\mathcal{A}$, a similarity matrix is first computed frame by frame, matches with $s_{ij}<\alpha$ are set as unavailable, and then the Hungarian algorithm is used for one-to-one matching.
-Let $\mathrm{TP}_{\alpha}$, $\mathrm{FP}_{\alpha}$, and $\mathrm{FN}_{\alpha}$ be the accumulated number of matches, false positives, and false negatives over $\mathcal{T}$ at threshold $\alpha$; the detection accuracy is defined as
+Let $\mathrm{TP}_{\alpha}$, $\mathrm{FP}_{\alpha}$, and $\mathrm{FN}_{\alpha}$ be the accumulated number of matches, false positives, and false negatives over $\mathcal{T}$ at threshold $\alpha$.
+The detection accuracy is defined as
 \begin{equation}
 \mathrm{DetA}_{\alpha}
 = \frac{\mathrm{TP}_{\alpha}}
@@ -1074,7 +1074,8 @@ then the association accuracy is defined as
 \end{equation}
 where $N_{\mathrm{ID}}$ is the total number of ground-truth IDs.
 
-Let $\mathcal{M}_{\mathrm{all}}$ be the set of accepted matched pairs across all $\alpha$ (the same pair is counted separately at different $\alpha$); the localization accuracy is defined as the average similarity of these matched pairs:
+Let $\mathcal{M}_{\mathrm{all}}$ be the set of accepted matched pairs across all $\alpha$ (the same pair is counted separately at different $\alpha$).
+The localization accuracy is defined as the average similarity of these matched pairs:
 \begin{equation}
 \mathrm{LocA}
 = \frac{1}{|\mathcal{M}_{\mathrm{all}}|}
@@ -1155,8 +1156,10 @@ The in-intersection metrics reflect tracking and concatenation accuracy, and the
 
 The four maps each contain 5 intersections, for a total of 20 intersections.
 Tables~\ref{tab:jpda_vehicle} and~\ref{tab:jpda_person} give the optimized parameters of the vehicle and pedestrian JPDA trackers at each intersection, respectively.
-In the tables, J1--J5 denote intersection IDs, Hutb denotes HutbCarlaCity; $P_{\mathrm{D}}$ is the detection probability, $\lambda_{\mathrm{c}}$ is the clutter density, $\lambda_{\mathrm{b}}$ is the new target birth density, $T_{\mathrm{c}}$ is the track confirmation threshold, $T_{\mathrm{d}}$ is the track deletion threshold, $P_{\mathrm{d}}$ is the target death rate, and $A_1$ and $A_2$ are the coarse and fine gating thresholds, respectively.
-All parameters are optimized values obtained by Bayesian optimization within the given search ranges for the corresponding intersection and target category, and are fixed during tracking; the values in the tables are rounded.
+In the tables, J1--J5 denote intersection IDs, Hutb denotes HutbCarlaCity.
+$P_{\mathrm{D}}$ is the detection probability, $\lambda_{\mathrm{c}}$ is the clutter density, $\lambda_{\mathrm{b}}$ is the new target birth density, $T_{\mathrm{c}}$ is the track confirmation threshold, $T_{\mathrm{d}}$ is the track deletion threshold, $P_{\mathrm{d}}$ is the target death rate, and $A_1$ and $A_2$ are the coarse and fine gating thresholds, respectively.
+All parameters are optimized values obtained by Bayesian optimization within the given search ranges for the corresponding intersection and target category, and are fixed during tracking.
+The values in the tables are rounded.
 
 \begin{table}[!ht]
 \centering
@@ -1228,10 +1231,120 @@ Zhongdian-J5 & 0.811 & $2.28\times10^{-6}$ & $1.04\times10^{-5}$ & 0.792 & 0.505
 \end{tabular}
 \end{table}
 
+\subsection{Completeness and Tail-Error Results of the Ablations}
+
+Appendix Figs.~\ref{fig:abl-module-extra}--\ref{fig:abl-weather-extra} report the completeness (Track-MatchRate and Track-Coverage) and tail-error (P90 and P95) results of the three ablation experiments, using the same evaluation protocol and metric definitions as the main text.
+In each appendix figure, panel (a) gives completeness and panel (b) gives tail error.
+Values are means $\pm$ standard deviations over three rounds.
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\textwidth]{figures/2-3/abl_module_extra.pdf}
+  \refstepcounter{figure}\label{fig:abl-module-extra}
+\end{figure}
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\textwidth]{figures/2-3/abl_system_extra.pdf}
+  \refstepcounter{figure}\label{fig:abl-system-extra}
+\end{figure}
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\textwidth]{figures/2-3/abl_weather_extra.pdf}
+  \refstepcounter{figure}\label{fig:abl-weather-extra}
+\end{figure}
+
 \clearpage
 
 
 
 \bibliography{sn-bibliography}
+
+\clearpage
+\section*{Figure captions}
+
+\noindent\textbf{Fig.~\ref{fig:recollect-trajectory-results}} System architecture and trajectory evaluation.
+(a) Time-causal inference chain, reproduction, and trajectory illustration of the twin system.
+(b) Sensor deployment at five intersections (J1--J5) and the sensor layout at J1 (one LiDAR and six directional RGB cameras).
+(c) Overall ADE and FDE (mean $\pm$ standard deviation over 10 rounds).
+(d) Point-level MatchRate (MR), Coverage (Cov.), and trajectory match rate (TMR) (mean $\pm$ standard deviation over 10 rounds).
+(e) Per-round Track-ADE box plots and scatter points by category.
+One point is plotted per round, the box shows the interquartile range, and the numbers denote medians.
+(f) Point-level MatchRate by category.
+Thin lines pair the vehicle and pedestrian values of the same round.
+(g) Per-round Track-ADE versus MatchRate.
+Large markers denote the map means over 10 runs.
+(h) P50, P90, and P95 percentiles of the matched-point error.
+Orange labels give the mean P95 and bars denote $\pm 1$ SD.
+The complete-trajectory set includes all cross-junction matched complete trajectories and all unmatched junction-local trajectories from the five intersections.
+
+\noindent\textbf{Fig.~\ref{fig:recollect-tracking-results}} Intra-intersection tracking evaluation on four maps (4 maps $\times$ 10 rounds $\times$ 5 intersections = 200 intersection-runs, 50 per map).
+(a) MOTA, MOTP, and HOTA.
+(b) HOTA components DetA (detection), AssA (association), and LocA (localization).
+(c) Recall--Precision.
+(d) FP and FN per run.
+(e) TP distribution per run.
+(f) false tracks per frame.
+(g) ID switches and fragmentations per run.
+(h) MT/PT/ML (mostly tracked, partially tracked, mostly lost) trajectory fractions.
+(i) per-junction HOTA gap (vehicle $-$ pedestrian, percentage points).
+Panels (a)--(d) and (f)--(g) show mean $\pm$ SD over the 50 intersection-runs per map (49 for the pedestrian metrics of Zhongdian).
+(e) shows box plots over the runs.
+(h) shows mean fractions.
+(i) shows the mean paired gap over the 10 rounds.
+Vehicle and pedestrian results are shown together in every panel.
+
+\noindent\textbf{Fig.~\ref{fig:ablation-results}} Robustness and ablation results of the system: mixed-type composite figure.
+(a--c) Module ablation (Town01 / Town10, cross-junction matched trajectories):
+(a) Track-ADE and Track-FDE.
+(b) P90-to-P95 ranges (filled circle: P90, open diamond: P95).
+(c) Track-MatchRate and Track-Coverage.
+(d--f) Physical-environment ablation (Town01 / Hutb, all complete trajectories):
+(d) paired Track-ADE/Track-FDE change from the sunny baseline under rain, fog, and night.
+(e) box plots of MatchRate and Coverage over three rounds.
+(f) P90 and P95 across weather conditions (solid: P90, dashed: P95).
+(g) System-environment ablation (Town01 / Hutb): heatmap of the relative change versus baseline (%) of the six metrics under twelve perturbations.
+ADE, FDE, MR, Cov, P90, and P95 denote Track-ADE, Track-FDE, Track-MatchRate, Track-Coverage, P90, and P95, respectively.
+Blue circles: Town01.
+Orange squares: Town10.
+Green triangles: Hutb.
+Points and error bars denote the mean $\pm$ SD over three rounds.
+Absolute completeness and tail-error values with three-round standard deviations are given in Appendix Figs.~\ref{fig:abl-module-extra}--\ref{fig:abl-weather-extra}.
+
+\noindent\textbf{Fig.~\ref{fig:town05-park-results}} Trajectory-level evaluation results of 10 repeated runs in the park scenario (Town05).
+(a) TrackADE and TrackFDE per run.
+(b) Empirical cumulative distribution (ECDF) of matched-point position errors (dark line: pooled.
+Light lines: individual runs).
+(c) Matched-point error over time (median and interquartile range).
+(d) Per-run distribution of per-track ADE.
+(e) Coverage, point-level match rate (MatchRate), and track match rate (TMR) per run.
+(f) Matched and unmatched trajectory points per run.
+(g) Coverage distribution over all tracks.
+The vertical line marks the 80\% coverage threshold used by TMR.
+(h) P50, P90, and P95 quantiles of matched-point error per run.
+Each run contains 500 frames and 12 pedestrians.
+
+\noindent\textbf{Fig.~\ref{fig:uav-flow-originals6}} Processing pipeline and 10-run results for the drone branch.
+(a) Acquisition, preprocessing, JPDA tracking, and visualization.
+(b) ADE.
+(c) Maximum error.
+(d) ADE and FDE.
+(e) Observed and coasted frames.
+(f) 2D box error.
+(g) Replay error CDF.
+All runs yield one confirmed track with zero ID switches.
+
+\noindent\textbf{Fig.~\ref{fig:abl-module-extra}} Completeness and tail error of the module ablation.
+(a) Track-MatchRate and Track-Coverage of the six ReID feature variants on Town01 and Town10 (cross-junction matched trajectories, mean $\pm$ SD over three rounds).
+(b) P90 and P95 tail errors of the corresponding variants (mean $\pm$ SD over three rounds).
+
+\noindent\textbf{Fig.~\ref{fig:abl-system-extra}} Completeness and tail error of the system-environment ablation.
+(a) Track-MatchRate and Track-Coverage for the baseline and twelve system perturbations on Town01 and Hutb (all complete trajectories, mean $\pm$ SD over three rounds).
+(b) P90 and P95 tail errors for the corresponding configurations (mean $\pm$ SD over three rounds).
+
+\noindent\textbf{Fig.~\ref{fig:abl-weather-extra}} Completeness and tail error of the physical-environment ablation.
+(a) Track-MatchRate and Track-Coverage under sunny, rainy, foggy, and night conditions on Town01 and Hutb (mean $\pm$ SD over three rounds).
+(b) P90 and P95 tail errors under the corresponding conditions (mean $\pm$ SD over three rounds).
 
 \end{document}
